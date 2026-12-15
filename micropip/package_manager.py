@@ -16,6 +16,7 @@ from .constants import FAQ_URLS
 from .installer import Installer
 from .logging import indent_log, setup_logging
 from .package import PackageDict, PackageMetadata
+from .pylock import resolve_pylock
 from .resolution import InstallResult, Resolution, ResolveRequest
 from .resolver import Resolver
 from .sources import Source
@@ -282,6 +283,66 @@ class Client:
                     f"Can't find a pure Python 3 wheel for: {failed_requirements}\n"
                     f"See: {FAQ_URLS['cant_find_wheel']}\n"
                 )
+
+            async with aclosing(
+                self.install_resolution(resolution, verbose=verbose)
+            ) as results:
+                async for result in results:
+                    if result.error is not None:
+                        raise result.error
+
+    async def sync(
+        self,
+        lockfile: str | Path,
+        *,
+        credentials: str | None = None,
+        reinstall: bool = False,
+        verbose: bool | int | None = None,
+    ) -> None:
+        """Install the packages specified in a PEP 751 ``pylock.toml`` lock file.
+
+        The lock file is treated as the single source of truth: no dependency
+        resolution is performed, the Pyodide lock file is not consulted, and
+        every downloaded wheel is verified against the hashes recorded in the
+        lock file.
+
+        Parameters
+        ----------
+        lockfile:
+            A URL string or :py:class:`~pathlib.Path` pointing to a
+            ``pylock.toml`` file. String URLs are fetched through the
+            compatibility layer (supporting ``https:``, ``http:``, ``emfs:``,
+            ``file:``, and relative URLs).
+
+        credentials:
+            This parameter specifies the value of ``credentials`` when calling
+            `fetch() <https://developer.mozilla.org/en-US/docs/Web/API/fetch>`__
+            to download the lock file and wheels.
+
+        reinstall:
+            If ``False`` (default), raise an error if a package from the lock
+            file is already installed with a different version. If ``True``,
+            uninstall incompatible existing versions before installing.
+
+        verbose:
+            Print more information about the process. By default, micropip does
+            not change logger level. Setting ``verbose=True`` prints similar
+            information as pip.
+        """
+        with setup_logging().ctx_level(verbose):
+            fetch_options = FetchOptions(credentials=credentials)
+            if isinstance(lockfile, Path):
+                content = lockfile.read_bytes()
+            else:
+                response = await self.compat_layer.fetch(lockfile, fetch_options)
+                content = response.content
+
+            resolution = resolve_pylock(
+                content,
+                installed=InstalledPackages(),
+                reinstall=reinstall,
+                fetch_options=fetch_options,
+            )
 
             async with aclosing(
                 self.install_resolution(resolution, verbose=verbose)

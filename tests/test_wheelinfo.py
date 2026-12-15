@@ -173,3 +173,25 @@ async def test_download_pep658_metadata_checksum(wheel_catalog, host_compat_laye
     assert wheel._metadata is None
     await Resolver(host_compat_layer).download_wheel_metadata(wheel)
     assert wheel._metadata is not None
+
+
+def test_validate_checksum_multi_hashes():
+    import hashlib
+
+    data = b"wheel-bytes"
+    wheel = WheelInfo.from_url("https://test.com/dummy_module-0.0.1-py3-none-any.whl")
+    wheel._data = data
+    wheel.hashes = {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha512": hashlib.sha512(data).hexdigest(),
+    }
+    wheel.validate_checksum()
+
+    wheel.hashes = {"sha512": "0" * 128}
+    with pytest.raises(RuntimeError, match="Invalid sha512 checksum"):
+        wheel.validate_checksum()
+
+    wheel.hashes = {"not-a-real-hash-algo": "1234"}
+    with pytest.raises(RuntimeError, match="Unsupported hash algorithm"):
+        wheel.validate_checksum()
+
