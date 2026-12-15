@@ -34,7 +34,9 @@ class WheelInfo:
     yanked_reason: str | bool = (
         False  # Whether the wheel has been yanked and the reason (if given) (PEP-592)
     )
-    hashes: Mapping[str, str] | None = None  # Multiple hashes, e.g. from PEP 751 pylock.toml
+    hashes: Mapping[str, str] | None = (
+        None  # Multiple hashes, e.g. from PEP 751 pylock.toml
+    )
     _source: str | None = field(default=None, repr=False, compare=False)
     _best_tag_index: int | None = field(default=None, repr=False, compare=False)
 

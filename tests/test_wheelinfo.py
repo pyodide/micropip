@@ -194,4 +194,3 @@ def test_validate_checksum_multi_hashes():
     wheel.hashes = {"not-a-real-hash-algo": "1234"}
     with pytest.raises(RuntimeError, match="Unsupported hash algorithm"):
         wheel.validate_checksum()
-
