@@ -15,10 +15,6 @@ from micropip._compat import (
     LockedPackage,
     LockFile,
 )
-from micropip._vendored.packaging.src.packaging.pylock import (
-    PylockSelectError,
-    PylockUnsupportedVersionError,
-)
 from micropip._vendored.packaging.src.packaging.tags import Tag
 from micropip.pylock import resolve_pylock
 
@@ -196,7 +192,7 @@ created-by = "pip"
 requires-python = ">=3.99"
 packages = []
 """
-    with pytest.raises(PylockSelectError, match="requires-python|Python version"):
+    with pytest.raises(ValueError, match="requires-python|Python version"):
         resolve_pylock(toml_content, installed={})
 
 
@@ -207,7 +203,7 @@ created-by = "pip"
 environments = ["sys_platform == 'win32'"]
 packages = []
 """
-    with pytest.raises(PylockSelectError, match="environments"):
+    with pytest.raises(ValueError, match="environments"):
         resolve_pylock(
             toml_content, environment={"sys_platform": "emscripten"}, installed={}
         )
@@ -219,8 +215,19 @@ lock-version = "2.0"
 created-by = "pip"
 packages = []
 """
-    with pytest.raises(PylockUnsupportedVersionError):
+    with pytest.raises(ValueError, match="not supported"):
         resolve_pylock(toml_content, installed={})
+
+
+def test_resolve_pylock_empty_packages():
+    toml_content = """
+lock-version = "1.0"
+created-by = "pip"
+packages = []
+"""
+    resolution = resolve_pylock(toml_content, installed={})
+    assert resolution.wheels == []
+    assert resolution.lockfile_packages == []
 
 
 def test_resolve_pylock_invalid_toml():
@@ -260,6 +267,35 @@ commit-id = "abcdef1234567890"
 """
     with pytest.raises(ValueError, match="only supports installing wheels"):
         resolve_pylock(toml_content, installed={})
+
+
+def test_resolve_pylock_rejects_archive_and_directory():
+    archive_toml = """
+lock-version = "1.0"
+created-by = "pip"
+
+[[packages]]
+name = "foo"
+
+[packages.archive]
+url = "https://example.com/foo-1.0.0-py3-none-any.whl"
+hashes = { sha256 = "1111" }
+"""
+    with pytest.raises(ValueError, match="archive"):
+        resolve_pylock(archive_toml, installed={})
+
+    directory_toml = """
+lock-version = "1.0"
+created-by = "pip"
+
+[[packages]]
+name = "foo"
+
+[packages.directory]
+path = "./foo"
+"""
+    with pytest.raises(ValueError, match="only supports installing wheels"):
+        resolve_pylock(directory_toml, installed={})
 
 
 def test_resolve_pylock_rejects_local_path_wheel():
@@ -403,3 +439,34 @@ hashes = {{ sha256 = "0000000000000000000000000000000000000000000000000000000000
         asyncio.run(client.sync(lock_url))
 
     assert compat.installed == []
+
+
+def test_client_sync_sha512_only_and_uppercase_hex():
+    wheel_bytes = _make_wheel_bytes("demo-pkg", "1.2.3")
+    sha512_upper = hashlib.sha512(wheel_bytes).hexdigest().upper()
+    wheel_url = "https://example.com/wheels/demo_pkg-1.2.3-py3-none-any.whl"
+    lock_url = "https://example.com/pylock.toml"
+    lock_content = f"""
+lock-version = "1.0"
+created-by = "pip"
+
+[[packages]]
+name = "demo-pkg"
+version = "1.2.3"
+
+[[packages.wheels]]
+url = "{wheel_url}"
+hashes = {{ SHA512 = "{sha512_upper}" }}
+""".encode()
+
+    compat = _MemoryCompatLayer({lock_url: lock_content, wheel_url: wheel_bytes})
+    client = micropip.Client(compat=compat)
+
+    asyncio.run(client.sync(lock_url))
+
+    assert len(compat.installed) == 1
+    filename, metadata = compat.installed[0]
+    assert filename == "demo_pkg-1.2.3-py3-none-any.whl"
+    assert metadata is not None
+    assert metadata["PYODIDE_SOURCE"] == wheel_url
+    assert metadata["PYODIDE_SHA256"] == hashlib.sha256(wheel_bytes).hexdigest()

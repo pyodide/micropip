@@ -150,6 +150,10 @@ class WheelInfo:
         """
         if self.hashes:
             _validate_hashes(self.data, self.hashes)
+            if self.sha256 is not None and not any(
+                k.lower() == "sha256" for k in self.hashes
+            ):
+                _validate_sha256_checksum(self.data, self.sha256)
         else:
             _validate_sha256_checksum(self.data, self.sha256)
 
@@ -227,12 +231,12 @@ class WheelInfo:
 def _validate_hashes(data: bytes, hashes: Mapping[str, str]) -> None:
     for algorithm, expected in hashes.items():
         try:
-            hasher = hashlib.new(algorithm)
-        except ValueError as e:
+            hasher = hashlib.new(algorithm.lower())
+            hasher.update(data)
+            actual = hasher.hexdigest()
+        except (ValueError, TypeError) as e:
             raise RuntimeError(f"Unsupported hash algorithm: {algorithm!r}") from e
-        hasher.update(data)
-        actual = hasher.hexdigest()
-        if actual != expected:
+        if actual != expected.lower():
             raise RuntimeError(
                 f"Invalid {algorithm} checksum: expected {expected}, got {actual}"
             )
@@ -245,7 +249,7 @@ def _validate_sha256_checksum(data: bytes, expected: str | None = None) -> None:
         return
 
     actual = _generate_package_hash(data)
-    if actual != expected:
+    if actual != expected.lower():
         raise RuntimeError(f"Invalid checksum: expected {expected}, got {actual}")
 
 

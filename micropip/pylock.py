@@ -13,9 +13,12 @@ from ._utils import parse_wheel_filename, sys_tags
 from ._vendored.packaging.src.packaging.markers import Environment, default_environment
 from ._vendored.packaging.src.packaging.pylock import (
     Package,
+    PackageArchive,
     PackageSdist,
     PackageWheel,
     Pylock,
+    PylockSelectError,
+    PylockValidationError,
 )
 from ._vendored.packaging.src.packaging.tags import Tag
 from ._vendored.packaging.src.packaging.version import InvalidVersion, Version
@@ -38,6 +41,11 @@ def _wheel_from_pylock(package: Package, artifact: object) -> WheelInfo:
             f"No compatible wheel found for '{package.name}' in lock file "
             "(only a source distribution is available; micropip cannot build from source)."
         )
+    if isinstance(artifact, PackageArchive):
+        raise ValueError(
+            f"Unsupported archive source for '{package.name}' in lock file: "
+            "micropip currently only supports wheels listed under '[[packages.wheels]]'."
+        )
     if not isinstance(artifact, PackageWheel):
         raise ValueError(
             f"Unsupported package source for '{package.name}' in lock file: "
@@ -51,6 +59,7 @@ def _wheel_from_pylock(package: Package, artifact: object) -> WheelInfo:
 
     filename = artifact.filename
     name, version, build, wheel_tags = parse_wheel_filename(filename)
+    hashes = {k.lower(): v for k, v in artifact.hashes.items()}
     return WheelInfo(
         name=name,
         version=version,
@@ -59,9 +68,9 @@ def _wheel_from_pylock(package: Package, artifact: object) -> WheelInfo:
         tags=wheel_tags,
         url=artifact.url,
         parsed_url=urlparse(artifact.url),
-        sha256=artifact.hashes.get("sha256"),
+        sha256=hashes.get("sha256"),
         size=artifact.size,
-        hashes=dict(artifact.hashes),
+        hashes=hashes,
         _source=artifact.url,
     )
 
@@ -80,10 +89,17 @@ def resolve_pylock(
     No dependency resolution is performed: the lock file is treated as the
     single source of truth, and only compatible wheels listed in it are
     selected.
+
+    If ``installed`` is provided (mapping canonicalized package names to
+    installed versions), packages already installed at the exact locked version
+    are skipped, and mismatches raise ``ValueError`` unless ``reinstall=True``.
     """
     text = content.decode("utf-8") if isinstance(content, bytes) else content
     data = tomllib.loads(text)
-    pylock = Pylock.from_dict(data)
+    try:
+        pylock = Pylock.from_dict(data)
+    except PylockValidationError as e:
+        raise ValueError(str(e)) from e
 
     env: Environment | None = None
     if environment is not None:
@@ -91,8 +107,13 @@ def resolve_pylock(
 
     selected_tags = tags if tags is not None else sys_tags()
 
+    try:
+        selected = list(pylock.select(environment=env, tags=selected_tags))
+    except PylockSelectError as e:
+        raise ValueError(str(e)) from e
+
     wheels: list[WheelInfo] = []
-    for package, artifact in pylock.select(environment=env, tags=selected_tags):
+    for package, artifact in selected:
         wheel = _wheel_from_pylock(package, artifact)
 
         if installed is not None and (installed_ver := installed.get(package.name)):

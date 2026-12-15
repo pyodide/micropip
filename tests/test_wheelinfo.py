@@ -182,15 +182,26 @@ def test_validate_checksum_multi_hashes():
     wheel = WheelInfo.from_url("https://test.com/dummy_module-0.0.1-py3-none-any.whl")
     wheel._data = data
     wheel.hashes = {
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest().upper(),
         "sha512": hashlib.sha512(data).hexdigest(),
     }
     wheel.validate_checksum()
+
+    # sha256 is still validated if hashes only has sha512
+    wheel.hashes = {"sha512": hashlib.sha512(data).hexdigest()}
+    wheel.sha256 = "0" * 64
+    with pytest.raises(RuntimeError, match="Invalid checksum"):
+        wheel.validate_checksum()
+    wheel.sha256 = None
 
     wheel.hashes = {"sha512": "0" * 128}
     with pytest.raises(RuntimeError, match="Invalid sha512 checksum"):
         wheel.validate_checksum()
 
     wheel.hashes = {"not-a-real-hash-algo": "1234"}
+    with pytest.raises(RuntimeError, match="Unsupported hash algorithm"):
+        wheel.validate_checksum()
+
+    wheel.hashes = {"shake_256": "1234"}
     with pytest.raises(RuntimeError, match="Unsupported hash algorithm"):
         wheel.validate_checksum()
