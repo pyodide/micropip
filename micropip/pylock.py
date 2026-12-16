@@ -59,7 +59,14 @@ def _wheel_from_pylock(package: Package, artifact: object) -> WheelInfo:
 
     filename = artifact.filename
     name, version, build, wheel_tags = parse_wheel_filename(filename)
-    hashes = {k.lower(): v for k, v in artifact.hashes.items()}
+    hashes: dict[str, str] = {}
+    for algorithm, digest in artifact.hashes.items():
+        algo = algorithm.lower()
+        if algo in hashes and hashes[algo].lower() != digest.lower():
+            raise ValueError(
+                f"Conflicting {algo!r} hashes for wheel '{filename}' of package '{package.name}'."
+            )
+        hashes[algo] = digest
     return WheelInfo(
         name=name,
         version=version,

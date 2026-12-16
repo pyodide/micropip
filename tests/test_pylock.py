@@ -470,3 +470,20 @@ hashes = {{ SHA512 = "{sha512_upper}" }}
     assert metadata is not None
     assert metadata["PYODIDE_SOURCE"] == wheel_url
     assert metadata["PYODIDE_SHA256"] == hashlib.sha256(wheel_bytes).hexdigest()
+
+
+def test_resolve_pylock_conflicting_duplicate_hash_keys():
+    toml_content = """
+lock-version = "1.0"
+created-by = "pip"
+
+[[packages]]
+name = "foo"
+version = "1.0.0"
+
+[[packages.wheels]]
+url = "https://example.com/foo-1.0.0-py3-none-any.whl"
+hashes = { sha256 = "aaaa", SHA256 = "bbbb" }
+"""
+    with pytest.raises(ValueError, match="Conflicting 'sha256' hashes"):
+        resolve_pylock(toml_content, installed={})
