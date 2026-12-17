@@ -95,8 +95,7 @@ def test_top_level_sync_exported():
 
 
 def test_resolve_pylock_simple():
-    toml_content = _pylock(
-        """
+    toml_content = _pylock("""
 [[packages]]
 name = "snowballstemmer"
 version = "2.2.0"
@@ -112,8 +111,7 @@ version = "26.3"
 [[packages.wheels]]
 url = "https://files.pythonhosted.org/packages/packaging-26.3-py3-none-any.whl"
 hashes = { sha256 = "bbbb" }
-"""
-    )
+""")
     resolution = resolve_pylock(toml_content, installed={})
 
     assert resolution.lockfile_packages == []
@@ -150,8 +148,7 @@ hashes = { sha256 = "2222" }
 
 
 def test_resolve_pylock_evaluates_markers():
-    toml_content = _pylock(
-        """
+    toml_content = _pylock("""
 [[packages]]
 name = "win-only"
 version = "1.0.0"
@@ -167,8 +164,7 @@ marker = "sys_platform == 'emscripten'"
 [[packages.wheels]]
 url = "https://example.com/emscripten_only-1.0.0-py3-none-any.whl"
 hashes = { sha256 = "2222" }
-"""
-    )
+""")
     resolution = resolve_pylock(
         toml_content, environment={"sys_platform": "emscripten"}, installed={}
     )
@@ -191,83 +187,71 @@ def test_resolve_pylock_invalid_toml():
     [
         (_pylock('requires-python = ">=3.99"\npackages = []'), "Python version"),
         (
-            _pylock('environments = ["sys_platform == \'win32\'"]\npackages = []'),
+            _pylock("environments = [\"sys_platform == 'win32'\"]\npackages = []"),
             "environments",
         ),
         (_pylock("packages = []", version="2.0"), "not supported"),
         (
-            _pylock(
-                """
+            _pylock("""
 [[packages]]
 name = "foo"
 version = "1.0.0"
 [packages.sdist]
 url = "https://example.com/foo-1.0.0.tar.gz"
 hashes = { sha256 = "1111" }
-"""
-            ),
+"""),
             "source distribution",
         ),
         (
-            _pylock(
-                """
+            _pylock("""
 [[packages]]
 name = "foo"
 [packages.vcs]
 type = "git"
 url = "https://github.com/example/foo.git"
 commit-id = "abcdef1234567890"
-"""
-            ),
+"""),
             "only supports installing wheels",
         ),
         (
-            _pylock(
-                """
+            _pylock("""
 [[packages]]
 name = "foo"
 [packages.archive]
 url = "https://example.com/foo-1.0.0-py3-none-any.whl"
 hashes = { sha256 = "1111" }
-"""
-            ),
+"""),
             "archive",
         ),
         (
-            _pylock(
-                """
+            _pylock("""
 [[packages]]
 name = "foo"
 [packages.directory]
 path = "./foo"
-"""
-            ),
+"""),
             "only supports installing wheels",
         ),
         (
-            _pylock(
-                """
+            _pylock("""
 [[packages]]
 name = "foo"
 version = "1.0.0"
 [[packages.wheels]]
 path = "./wheels/foo-1.0.0-py3-none-any.whl"
 hashes = { sha256 = "1111" }
-"""
-            ),
+"""),
             "has no 'url'",
         ),
         (
-            _pylock(
-                """
+            _pylock("""
 [[packages]]
 name = "foo"
 version = "1.0.0"
 [[packages.wheels]]
 url = "https://example.com/foo-1.0.0-py3-none-any.whl"
 hashes = { sha256 = "aaaa", SHA256 = "bbbb" }
-"""
-            ),
+"""),
             "Conflicting 'sha256' hashes",
         ),
     ],
@@ -280,16 +264,14 @@ def test_resolve_pylock_errors(toml_content, match):
 
 
 def test_resolve_pylock_installed_packages_handling():
-    toml_content = _pylock(
-        """
+    toml_content = _pylock("""
 [[packages]]
 name = "foo"
 version = "1.0.0"
 [[packages.wheels]]
 url = "https://example.com/foo-1.0.0-py3-none-any.whl"
 hashes = { sha256 = "1111" }
-"""
-    )
+""")
     assert resolve_pylock(toml_content, installed={"foo": "1.0.0"}).wheels == []
 
     with pytest.raises(ValueError, match="already installed"):
@@ -306,16 +288,14 @@ def test_client_sync_from_url_and_hash_verification():
     sha512 = hashlib.sha512(wheel_bytes).hexdigest()
     wheel_url = "https://example.com/wheels/demo_pkg-1.2.3-py3-none-any.whl"
     lock_url = "https://example.com/pylock.toml"
-    lock_content = _pylock(
-        f"""
+    lock_content = _pylock(f"""
 [[packages]]
 name = "demo-pkg"
 version = "1.2.3"
 [[packages.wheels]]
 url = "{wheel_url}"
 hashes = {{ sha256 = "{sha256}", sha512 = "{sha512}" }}
-"""
-    ).encode()
+""").encode()
 
     compat = _MemoryCompatLayer(
         {lock_url: lock_content, wheel_url: wheel_bytes},
@@ -369,32 +349,28 @@ def test_client_sync_sha512_only_and_corrupted_hash():
     wheel_url = "https://example.com/wheels/demo_pkg-1.2.3-py3-none-any.whl"
     lock_url = "https://example.com/pylock.toml"
 
-    ok_lock = _pylock(
-        f"""
+    ok_lock = _pylock(f"""
 [[packages]]
 name = "demo-pkg"
 version = "1.2.3"
 [[packages.wheels]]
 url = "{wheel_url}"
 hashes = {{ SHA512 = "{sha512_upper}" }}
-"""
-    ).encode()
+""").encode()
     compat = _MemoryCompatLayer({lock_url: ok_lock, wheel_url: wheel_bytes})
     asyncio.run(micropip.Client(compat=compat).sync(lock_url))
     assert len(compat.installed) == 1
     assert compat.installed[0][1] is not None
     assert compat.installed[0][1]["PYODIDE_SOURCE"] == wheel_url
 
-    bad_lock = _pylock(
-        f"""
+    bad_lock = _pylock(f"""
 [[packages]]
 name = "demo-pkg"
 version = "1.2.3"
 [[packages.wheels]]
 url = "{wheel_url}"
 hashes = {{ sha256 = "{'0' * 64}" }}
-"""
-    ).encode()
+""").encode()
     bad_compat = _MemoryCompatLayer({lock_url: bad_lock, wheel_url: wheel_bytes})
     with pytest.raises(RuntimeError, match="Invalid sha256 checksum"):
         asyncio.run(micropip.Client(compat=bad_compat).sync(lock_url))
