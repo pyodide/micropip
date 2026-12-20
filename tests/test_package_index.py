@@ -161,6 +161,7 @@ async def test_query_package(mock_fixture, pkg1, pkg2, request, host_compat_laye
     "index_urls, expected",
     [
         ("https://a.com/simple", ["https://a.com/simple/pkg/"]),
+        ("https://a.com/simple/", ["https://a.com/simple/pkg/"]),
         (
             ["PYPI", "https://a.com/{package_name}.json"],
             ["https://pypi.org/simple/pkg/", "https://a.com/pkg.json"],

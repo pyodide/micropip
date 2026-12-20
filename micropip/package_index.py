@@ -340,6 +340,6 @@ def project_urls(name: str, index_urls: list[str] | str) -> list[str]:
         if _contain_placeholder(url):
             url = url.format(package_name=name)
         else:
-            url = f"{url}/{name}/"
+            url = f"{url.rstrip('/')}/{name}/"
         urls.append(url)
     return urls
