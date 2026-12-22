@@ -549,7 +549,9 @@ class Catalogue:
 
         return wheel
 
-    async def requirements(self, package: Package, file: File) -> list[Requirement]:
+    async def requirements(
+        self, package: Package, file: File, overrides: set[str]
+    ) -> list[Requirement]:
         """Read the dependencies active for a single base or extra decision."""
         extras = {package.extra} if package.extra else set()
         if isinstance(file, WheelInfo):
@@ -580,10 +582,14 @@ class Catalogue:
                 active.extend(await self.lock_requirements(package.name, file, extras))
             elif package.name in self.verified:
                 active.extend(self.verified[package.name])
-            elif not file.requires:
-                # A runtime dependency can itself have unlisted dependencies.
+            elif not file.requires or (
+                overrides
+                and any(canonicalize_name(req.name) in overrides for req in active)
+            ):
+                # An explicit override can rule out the parent before the
+                # solver needs to inspect any of its other dependencies.
                 self.verified[package.name] = await self.lock_requirements(
-                    package.name, file, set(), pure_only=True
+                    package.name, file, set(), pure_only=not file.requires
                 )
                 active.extend(self.verified[package.name])
 
@@ -601,6 +607,9 @@ class Catalogue:
         wheel = self.resolver.lock_wheel(name, entry)
         if wheel is None or (pure_only and not wheel.platform_independent):
             return []
+
+        if wheel.has_metadata and not wheel.downloaded:
+            return wheel.requires(extras, environment=self.request.environment)
 
         return await self.read_wheel(wheel, extras)
 

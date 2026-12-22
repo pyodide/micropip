@@ -220,6 +220,11 @@ class WheelInfo:
         self._metadata = Metadata(data)
 
     @property
+    def has_metadata(self) -> bool:
+        """Whether the wheel's dependency metadata is available."""
+        return self._metadata is not None
+
+    @property
     def requires_python(self) -> str | None:
         """Use the project page until the wheel supplies its own bound."""
         if self._metadata is not None and self._metadata.requires_python is not None:

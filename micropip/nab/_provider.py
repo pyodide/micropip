@@ -59,6 +59,16 @@ class Provider(BaseProvider[Package, Version]):
             if self.urls.setdefault(name, url) != url:
                 raise ResolutionError(f"Conflicting wheel URLs for {name}.")
 
+        self.overrides: set[str] = set()
+        for _, req in roots:
+            if not req.specifier:
+                continue
+
+            name = canonicalize_name(req.name)
+            entry = catalogue.lock_entry(name)
+            if entry and not req.specifier.contains(entry[0], prereleases=True):
+                self.overrides.add(name)
+
     def format_range(self, allowed: RangeProtocol[Version]) -> str:
         specifiers = _versions(allowed).to_specifier_set()
         if specifiers is not None:
@@ -196,7 +206,9 @@ class Provider(BaseProvider[Package, Version]):
             return result
 
         try:
-            requirements = await self.catalogue.requirements(package, file)
+            requirements = await self.catalogue.requirements(
+                package, file, self.overrides
+            )
         except UnknownExtra:
             # An older wheel may still provide the requested extra.
             return {package: VersionRange.empty()}
