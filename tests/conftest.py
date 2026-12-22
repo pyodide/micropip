@@ -13,6 +13,12 @@ from micropip._vendored.packaging.src.packaging.utils import parse_wheel_filenam
 
 def pytest_addoption(parser):
     parser.addoption(
+        "--micropip-wheel-dir",
+        type=Path,
+        help="Load a prebuilt micropip wheel from this directory.",
+    )
+
+    parser.addoption(
         "--run-remote-index-tests",
         action="store_true",
         default=None,
@@ -53,29 +59,24 @@ def _build(build_dir, dist_dir):
 
 
 @pytest.fixture(scope="session")
-def wheel_path(tmp_path_factory):
-    # Build a micropip wheel for testing
-    output_dir = tmp_path_factory.mktemp("wheel")
+def wheel_file(tmp_path_factory, pytestconfig):
+    directory = pytestconfig.getoption("micropip_wheel_dir")
+    if directory is None:
+        directory = tmp_path_factory.mktemp("wheel")
+        _build(Path(__file__).parent.parent, directory)
 
-    _build(Path(__file__).parent.parent, output_dir)
+    wheels = list(directory.glob("micropip-*.whl"))
+    if len(wheels) != 1:
+        pytest.exit(f"Expected one micropip wheel in {directory}, found {len(wheels)}")
 
-    yield output_dir
+    return wheels[0]
 
 
 @pytest.fixture
-def selenium_standalone_micropip(selenium_standalone, wheel_path):
+def selenium_standalone_micropip(selenium_standalone, wheel_file):
     """Import micropip before entering test so that global initialization of
     micropip doesn't count towards hiwire refcount.
     """
-
-    wheel_dir = Path(wheel_path)
-    wheel_files = list(wheel_dir.glob("*.whl"))
-
-    if not wheel_files:
-        pytest.exit("No wheel files found in wheel/ directory")
-
-    wheel_file = wheel_files[0]
-
     httpserver = HTTPServer()
     httpserver.expect_request(f"/{wheel_file.name}").respond_with_data(
         wheel_file.read_bytes(),

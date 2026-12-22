@@ -9,17 +9,13 @@ import pytest
 from pytest_pyodide import run_in_pyodide
 
 
-def integration_test_only(func):
-    def wrapper(selenium_standalone_micropip, pytestconfig):
-        if not pytestconfig.getoption("--integration"):
-            pytest.skip("Integration tests are skipped. Use --integration to run them.")
-        func(selenium_standalone_micropip, pytestconfig)
-
-    return wrapper
+@pytest.fixture(scope="module", autouse=True)
+def require_integration(pytestconfig):
+    if not pytestconfig.getoption("--integration"):
+        pytest.skip("Integration tests are skipped. Use --integration to run them.")
 
 
-@integration_test_only
-def test_integration_install_basic(selenium_standalone_micropip, pytestconfig):
+def test_integration_install_basic(selenium_standalone_micropip):
     @run_in_pyodide
     async def _run(selenium):
         import micropip
@@ -33,8 +29,7 @@ def test_integration_install_basic(selenium_standalone_micropip, pytestconfig):
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_integration_install_no_deps(selenium_standalone_micropip, pytestconfig):
+def test_integration_install_no_deps(selenium_standalone_micropip):
     @run_in_pyodide
     async def _run(selenium):
         import micropip
@@ -52,8 +47,7 @@ def test_integration_install_no_deps(selenium_standalone_micropip, pytestconfig)
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_integration_install_reinstall(selenium_standalone_micropip, pytestconfig):
+def test_integration_install_reinstall(selenium_standalone_micropip):
     @run_in_pyodide
     async def _run(selenium):
         import micropip
@@ -87,8 +81,7 @@ def test_integration_install_reinstall(selenium_standalone_micropip, pytestconfi
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_integration_install_yanked(selenium_standalone_micropip, pytestconfig):
+def test_integration_install_yanked(selenium_standalone_micropip):
     @run_in_pyodide
     async def _run(selenium):
         import contextlib
@@ -107,8 +100,7 @@ def test_integration_install_yanked(selenium_standalone_micropip, pytestconfig):
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_integration_list_basic(selenium_standalone_micropip, pytestconfig):
+def test_integration_list_basic(selenium_standalone_micropip):
     @run_in_pyodide
     async def _run(selenium):
         import micropip
@@ -121,8 +113,7 @@ def test_integration_list_basic(selenium_standalone_micropip, pytestconfig):
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_integration_uninstall_basic(selenium_standalone_micropip, pytestconfig):
+def test_integration_uninstall_basic(selenium_standalone_micropip):
     @run_in_pyodide
     async def _run(selenium):
         import micropip
@@ -141,8 +132,7 @@ def test_integration_uninstall_basic(selenium_standalone_micropip, pytestconfig)
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_integration_freeze_basic(selenium_standalone_micropip, pytestconfig):
+def test_integration_freeze_basic(selenium_standalone_micropip):
     @run_in_pyodide
     async def _run(selenium):
         import json
@@ -161,8 +151,7 @@ def test_integration_freeze_basic(selenium_standalone_micropip, pytestconfig):
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_installer(selenium_standalone_micropip, pytestconfig):
+def test_installer(selenium_standalone_micropip):
 
     @run_in_pyodide
     async def _run(selenium):
@@ -185,8 +174,7 @@ def test_installer(selenium_standalone_micropip, pytestconfig):
     _run(selenium_standalone_micropip)
 
 
-@integration_test_only
-def test_install_url_based_wheel(selenium_standalone_micropip, pytestconfig):
+def test_install_url_based_wheel(selenium_standalone_micropip):
     # Dependencies of URL based wheels are fetched from PyPI.
     # It is tricky to test this without accessing PyPI, hence integration test
     @run_in_pyodide
