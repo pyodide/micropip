@@ -20,6 +20,18 @@ await micropip.install(<list-of-packages>)
 For more information see the
 [documentation](https://pyodide.org/en/stable/usage/loading-packages.html#micropip).
 
+## Development
+
+Initialize the submodules and install the checkout with its test dependencies.
+
+```sh
+git submodule update --init
+python -m pip install -e '.[test]'
+```
+
+The editable build copies the resolver into the same private package used by
+wheels. Repeat the install after changing the nab submodule revision.
+
 ## License
 
 micropip uses the [Mozilla Public License Version
