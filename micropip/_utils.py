@@ -97,6 +97,15 @@ def parse_tags(filename: str) -> frozenset[Tag]:
     return parse_wheel_filename(filename)[3]
 
 
+@functools.cache
+def _tag_priorities() -> dict[Tag, int]:
+    priorities: dict[Tag, int] = {}
+    for index, tag in enumerate(sys_tags()):
+        priorities.setdefault(tag, index)
+
+    return priorities
+
+
 def best_compatible_tag_index(tags: frozenset[Tag]) -> int | None:
     """Get the index of the first tag in ``packaging.tags.sys_tags()`` that a wheel has.
 
@@ -113,10 +122,24 @@ def best_compatible_tag_index(tags: frozenset[Tag]) -> int | None:
     -------
     The index, or ``None`` if this wheel has no compatible tags.
     """
-    for index, tag in enumerate(sys_tags()):
-        if tag in tags:
-            return index
-    return None
+    priorities = _tag_priorities()
+
+    # Usually a wheel has just one or two tags. A compressed tag set can
+    # expand to more tags than the interpreter supports.
+    if len(tags) >= len(priorities):
+        for tag, index in priorities.items():
+            if tag in tags:
+                return index
+
+        return None
+
+    best = None
+    for tag in tags:
+        rank = priorities.get(tag)
+        if rank is not None and (best is None or rank < best):
+            best = rank
+
+    return best
 
 
 def is_package_compatible(filename: str) -> tuple[bool, int | None]:
