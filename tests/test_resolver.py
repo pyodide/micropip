@@ -4,6 +4,21 @@ from pytest_pyodide import run_in_pyodide
 
 from micropip._vendored.packaging.src.packaging.tags import Tag
 from micropip.resolution import ResolveRequest
+from micropip.resolver import parse_requirement
+
+
+@pytest.mark.parametrize(
+    "url", [SNOWBALL_WHEEL, f"https://example.org/{SNOWBALL_WHEEL}"]
+)
+def test_bare_wheel_is_a_location(url):
+    assert parse_requirement(url) is None
+
+
+def test_named_requirement_can_end_in_whl():
+    requirement = parse_requirement("project.whl>=1")
+
+    assert requirement.name == "project.whl"
+    assert str(requirement.specifier) == ">=1"
 
 
 @pytest.mark.parametrize(

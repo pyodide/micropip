@@ -3,6 +3,7 @@ import io
 import json
 import zipfile
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import ParseResult, unquote, urlparse
 
@@ -37,6 +38,7 @@ class WheelInfo:
     _index_requires_python: str | None = field(
         default=None, repr=False, compare=False, kw_only=True
     )
+    fallback_url: str | None = field(default=None, kw_only=True)
 
     # A separate metadata response can arrive before the wheel itself.
     _data: bytes | None = field(default=None, repr=False)  # Wheel file contents.
@@ -45,7 +47,6 @@ class WheelInfo:
 
     def __post_init__(self):
         self._project_name = safe_name(self.name)
-        self.metadata_url = self.url + ".metadata"
         self.yanked = bool(self.yanked_reason)
 
     @property
@@ -183,11 +184,20 @@ class WheelInfo:
                 )
                 self._metadata = Metadata(zipfile.Path(zf, str(metadata_path)))
 
+    @cached_property
+    def metadata_url(self) -> str:
+        """Append the metadata suffix to the filename, keeping any query string."""
+        url = self.parsed_url
+        if not url.query and not url.fragment:
+            return self.url + ".metadata"
+
+        return url._replace(path=url.path + ".metadata", fragment="").geturl()
+
     def pep658_metadata_available(self) -> bool:
         """
         Check if the wheel's metadata is exposed via PEP 658.
         """
-        return self.core_metadata is not None
+        return bool(self.core_metadata)
 
     def set_pep658_metadata(self, data: bytes) -> None:
         """

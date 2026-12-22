@@ -74,6 +74,31 @@ def test_python_requirement_from_index_and_metadata(header, expected):
     assert wheel.requires_python == expected
 
 
+@pytest.mark.parametrize(
+    "fields, available",
+    [
+        ({"core-metadata": False, "dist-info-metadata": True}, False),
+        ({"core-metadata": {}}, False),
+        ({"dist-info-metadata": True}, True),
+        ({"data-dist-info-metadata": True}, True),
+    ],
+)
+def test_separate_metadata_availability(fields, available):
+    filename = "demo-1-py3-none-any.whl"
+    file = {"filename": filename, "url": f"https://example.org/{filename}", **fields}
+    project = ProjectInfo.from_simple_json_api({"name": "demo", "files": [file]})
+    (wheel,) = next(iter(project.releases.values()))
+
+    assert wheel.pep658_metadata_available() is available
+
+
+def test_metadata_url_keeps_query_and_drops_wheel_hash():
+    url = "https://example.org/demo-1-py3-none-any.whl"
+    wheel = WheelInfo.from_url(f"{url}?download=1#sha256=abc")
+
+    assert wheel.metadata_url == f"{url}.metadata?download=1"
+
+
 @pytest.mark.asyncio
 async def test_download(wheel_catalog, host_compat_layer):
     pytest_wheel = wheel_catalog.get("pytest")
