@@ -10,6 +10,7 @@ from urllib.parse import ParseResult, unquote, urlparse
 from ._utils import best_compatible_tag_index, parse_wheel_filename
 from ._vendored.packaging.src.packaging.requirements import Requirement
 from ._vendored.packaging.src.packaging.tags import Tag
+from ._vendored.packaging.src.packaging.utils import canonicalize_name
 from ._vendored.packaging.src.packaging.version import Version
 from .metadata import Metadata, safe_name, wheel_dist_info_dir
 from .types import DistributionMetadata
@@ -158,7 +159,7 @@ class WheelInfo:
 
         if self._requires:
             metadata["PYODIDE_REQUIRES"] = json.dumps(
-                sorted(x.name for x in self._requires)
+                sorted({canonicalize_name(req.name) for req in self._requires})
             )
 
         return metadata

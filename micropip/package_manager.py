@@ -275,12 +275,10 @@ class Client:
             )
 
             if resolution.failed:
-                failed_requirements = ", ".join(
-                    [f"'{req}'" for req in resolution.failed]
-                )
+                failed = ", ".join(f"'{req}'" for req in resolution.failed)
                 raise ValueError(
-                    f"Can't find a pure Python 3 wheel for: {failed_requirements}\n"
-                    f"See: {FAQ_URLS['cant_find_wheel']}\n"
+                    f"Could not resolve {failed}. Check for conflicting requirements.\n"
+                    f"For help with missing wheels, see {FAQ_URLS['cant_find_wheel']}"
                 )
 
             async with aclosing(

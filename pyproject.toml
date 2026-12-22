@@ -105,6 +105,7 @@ known-first-party = [
 
 [tool.pyrefly]
 python-version = "3.13"
+search-path = [".", "tests"]
 project-includes = ["micropip", "tests", "docs"]
 project-excludes = ["micropip/_vendored", "tests/test_data"]
 
