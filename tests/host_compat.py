@@ -42,8 +42,11 @@ class DictLockFile(LockFile):
 class HostCompatibilityLayer(CompatibilityLayer):
     def __init__(self) -> None:
         self._loaded_packages: dict[str, str] = {}
+        self.urls: list[str] = []
 
     async def fetch(self, url: str, options: FetchOptions) -> FetchResponse:
+        self.urls.append(url)
+
         # Only headers apply to urllib; credentials and extra are browser
         # fetch() options.
         with urlopen(Request(url, headers=options.headers)) as response:

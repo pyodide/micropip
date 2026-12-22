@@ -59,6 +59,7 @@ def build_wheel(
     *,
     tag: str = "py3-none-any",
     requirements: list[str] | None = None,
+    requires_python: str | None = None,
     extras: dict[str, list[str]] | None = None,
     top_level: list[str] | None = None,
     files: dict[str, str] | None = None,
@@ -82,6 +83,8 @@ def build_wheel(
         f"Name: {name}",
         f"Version: {version}",
     ]
+    if requires_python is not None:
+        metadata_lines.append(f"Requires-Python: {requires_python}")
     metadata_lines += [f"Requires-Dist: {req}" for req in requirements]
     for extra, reqs in extras.items():
         metadata_lines.append(f"Provides-Extra: {extra}")
@@ -169,6 +172,7 @@ class FakePackageIndex:
         *,
         tag: str = "py3-none-any",
         requirements: list[str] | None = None,
+        requires_python: str | None = None,
         extras: dict[str, list[str]] | None = None,
         top_level: list[str] | None = None,
         files: dict[str, str] | None = None,
@@ -186,6 +190,7 @@ class FakePackageIndex:
             version,
             tag=tag,
             requirements=requirements,
+            requires_python=requires_python,
             extras=extras,
             top_level=top_level,
             files=files,
