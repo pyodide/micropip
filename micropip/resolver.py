@@ -193,10 +193,10 @@ class BaseResolver(ABC):
 
 class Resolver(BaseResolver):
     """
-    Resolver finds the wheels and lock file packages that satisfy a
-    :py:class:`~micropip.resolution.ResolveRequest`. It fetches wheel metadata
-    (or the wheel itself, when the index doesn't provide metadata separately);
-    wheels are downloaded when they are installed.
+    The earlier resolver keeps the first version it selects for each package.
+    It warns about conflicting requirements and records them in
+    :py:attr:`~micropip.resolution.Resolution.unsatisfied`. The default
+    :py:class:`~micropip.nab.NabResolver` tries other versions instead.
 
     A resolver is created for each request, and :meth:`resolve` is called once::
 
@@ -209,8 +209,9 @@ class Resolver(BaseResolver):
 
     All access to the network goes through ``compat_layer``. Subclasses can
     override methods such as :meth:`query_package`, :meth:`find_wheel`,
-    :meth:`download_wheel` or :meth:`fetch_bytes` to customize how packages are
-    found and fetched.
+    :meth:`~micropip.resolver.BaseResolver.download_wheel` or
+    :meth:`~micropip.resolver.BaseResolver.fetch_bytes` to customize how
+    packages are found and fetched.
     """
 
     def __init__(

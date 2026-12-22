@@ -60,8 +60,17 @@ to {any}`micropip.Client`. Their methods may change between releases.
 ```
 
 ```{eval-rst}
+.. autoclass:: micropip.wheelinfo.WheelInfo
+    :members: from_url, downloaded, set_data, set_pep658_metadata, requires_python, metadata_url
+
+.. autoclass:: micropip.resolver.BaseResolver
+    :members: resolve, find_project, download_wheel, download_wheel_metadata, fetch_bytes, fetch
+
+.. autoclass:: micropip.nab.NabResolver
+    :members: resolve
+
 .. autoclass:: micropip.resolver.Resolver
-    :members: resolve, query_package, find_wheel, download_wheel, download_wheel_metadata, fetch_bytes, fetch
+    :members: resolve, query_package, find_wheel
 
 .. autoclass:: micropip.installer.Installer
     :members: install, download_wheel, install_wheel, install_pyodide_packages, uninstall
