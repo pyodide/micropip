@@ -18,7 +18,7 @@ from ..resolution import Resolution
 from ..wheelinfo import WheelInfo
 from ._catalogue import Catalogue, Package, packages
 from ._provider import Provider
-from ._resolver import Roots
+from ._resolver import Roots, new_resolution
 
 logger = logging.getLogger("micropip")
 
@@ -49,28 +49,35 @@ async def _partial_result(catalogue: Catalogue, roots: Roots) -> Resolution:
     accepted: Roots = []
     failed: list[Requirement] = []
     selected = None
-    pending = _split(roots)
+
+    # Retry all viable roots together when the first pass found definite
+    # misses. Otherwise start with the two halves of the failed request.
+    missing = await catalogue.unavailable_roots(roots)
+    pending = [roots] if missing else _split(roots)
     while pending:
         batch = pending.pop()
+        viable = [(text, req) for text, req in batch if text not in missing]
+        if not viable:
+            failed.extend(req for _, req in batch)
+            continue
+
         diagnostics = failed if len(batch) == 1 else None
         try:
-            selected = await _solve(catalogue, accepted + batch, diagnostics)
+            selected = await _solve(catalogue, accepted + viable, diagnostics)
         except ResolutionError:
             if len(batch) == 1:
                 failed.append(batch[0][1])
             else:
                 pending.extend(_split(batch))
         else:
-            accepted.extend(batch)
+            accepted.extend(viable)
+            failed.extend(req for text, req in batch if text in missing)
 
-    if selected is None:
-        return Resolution(
-            failed=failed,
-            reinstall=catalogue.request.reinstall,
-            fetch_options=catalogue.request.fetch_options,
-        )
-
-    result = _result(*selected, accepted)
+    result = (
+        new_resolution(catalogue.request)
+        if selected is None
+        else _result(*selected, accepted)
+    )
     result.failed = failed
     return result
 
@@ -145,10 +152,7 @@ async def _search(
 def _result(
     provider: Provider, solution: Solution[Package, Version], roots: Roots
 ) -> Resolution:
-    result = Resolution(
-        reinstall=provider.request.reinstall,
-        fetch_options=provider.request.fetch_options,
-    )
+    result = new_resolution(provider.request)
 
     # A rejected version may have been read with different extras. Only
     # record the requirements of extras reachable in the final graph.

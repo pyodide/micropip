@@ -138,7 +138,8 @@ async def test_same_version_files(nab_client, fake_index):
     assert plan.wheels[0].url == other.url
 
 
-async def test_extra_can_change_the_selected_file(nab_client, fake_index):
+@pytest.mark.parametrize("roots", [["demo[fast]"], ["demo", "demo[fast]"]])
+async def test_extra_can_change_the_selected_file(nab_client, fake_index, roots):
     fake_index.add_pkg_version("demo", "2")
     fake_index.add_pkg_version(
         "demo", "1", tag="py3-none-any", extras={"fast": ["missing"]}
@@ -148,7 +149,7 @@ async def test_extra_can_change_the_selected_file(nab_client, fake_index):
     )
     fake_index.add_pkg_version("speed")
 
-    plan = await nab_client.resolve(["demo", "demo[fast]"])
+    plan = await nab_client.resolve(roots)
 
     assert {w.name for w in plan.wheels} == {"demo", "speed"}
     assert next(w for w in plan.wheels if w.name == "demo").url == other.url
