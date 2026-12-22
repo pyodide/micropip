@@ -83,9 +83,8 @@ async def test_resolver_factory_with_settings(host_compat_layer):
     await client.resolve("dummy")
     assert calls == [(host_compat_layer, ["dummy"], "dummy==1.0")]
 
-    # A subclass of Client can still set the factory as a class attribute
     class MyClient(Client):
-        resolver = functools.partial(PinningResolver, pin="other")
+        resolver = staticmethod(functools.partial(PinningResolver, pin="other"))
 
     await MyClient(compat=host_compat_layer).resolve("dummy")
     assert calls[-1][2] == "other"
