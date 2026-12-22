@@ -1,5 +1,6 @@
 import pytest
 
+from micropip.package_index import ProjectFile, ProjectInfo, ProjectPage
 from micropip.resolver import Resolver
 from micropip.wheelinfo import WheelInfo
 
@@ -49,6 +50,28 @@ def test_from_package_index():
     assert wheel.size == size
     assert wheel.sha256 == sha256
     assert wheel.core_metadata == core_metadata
+
+
+@pytest.mark.parametrize(
+    "header, expected",
+    [(b"requires-python: >=3.14,\r\n <3.16", ">=3.14, <3.16"), (b"", ">=3.12")],
+)
+def test_python_requirement_from_index_and_metadata(header, expected):
+    filename = "demo-1-py3-none-any.whl"
+    file = ProjectFile(
+        filename,
+        f"https://example.org/{filename}",
+        core_metadata=True,
+        requires_python=">=3.12",
+    )
+    project = ProjectInfo.from_project_page(ProjectPage("demo", [file]))
+    (wheel,) = next(iter(project.releases.values()))
+
+    assert wheel.requires_python == ">=3.12"
+
+    wheel.set_pep658_metadata(b"Name: demo\nVersion: 1\n" + header)
+
+    assert wheel.requires_python == expected
 
 
 @pytest.mark.asyncio

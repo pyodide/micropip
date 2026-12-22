@@ -34,9 +34,11 @@ class WheelInfo:
         False  # Whether the wheel has been yanked and the reason (if given) (PEP-592)
     )
     _best_tag_index: int | None = field(default=None, repr=False, compare=False)
+    _index_requires_python: str | None = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
 
-    # Fields below are only available after downloading the wheel, i.e. after calling `set_data()`.
-
+    # A separate metadata response can arrive before the wheel itself.
     _data: bytes | None = field(default=None, repr=False)  # Wheel file contents.
     _metadata: Metadata | None = None  # Wheel metadata.
     _requires: list[Requirement] | None = None  # List of requirements.
@@ -95,6 +97,7 @@ class WheelInfo:
         core_metadata: DistributionMetadata = None,
         yanked_reason: str | bool = False,
         best_tag_index: int | None = None,
+        requires_python: str | None = None,
     ) -> "WheelInfo":
         """Extract available metadata from response received from package index"""
         parsed_url = urlparse(url)
@@ -113,6 +116,7 @@ class WheelInfo:
             core_metadata=core_metadata,
             yanked_reason=yanked_reason,
             _best_tag_index=best_tag_index,
+            _index_requires_python=requires_python,
         )
 
     @property
@@ -199,7 +203,17 @@ class WheelInfo:
 
         self._metadata = Metadata(data)
 
-    def requires(self, extras: set[str]) -> list[Requirement]:
+    @property
+    def requires_python(self) -> str | None:
+        """Use the project page until the wheel supplies its own bound."""
+        if self._metadata is not None and self._metadata.requires_python is not None:
+            return self._metadata.requires_python
+
+        return self._index_requires_python
+
+    def requires(
+        self, extras: set[str], *, environment: dict[str, str] | None = None
+    ) -> list[Requirement]:
         """
         Get a list of requirements for the wheel.
         """
@@ -208,7 +222,7 @@ class WheelInfo:
                 "Micropip internal error: attempted to get requirements before downloading the wheel?"
             )
 
-        requires = self._metadata.requires(extras)
+        requires = self._metadata.requires(extras, environment=environment)
         self._requires = requires
         return requires
 

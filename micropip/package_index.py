@@ -245,6 +245,7 @@ class ProjectInfo:
                 core_metadata=file.core_metadata,
                 yanked_reason=file.yanked,
                 best_tag_index=tag_index,
+                requires_python=file.requires_python,
             )
 
     @classmethod
