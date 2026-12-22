@@ -9,6 +9,7 @@ formats: all
 submodules:
   include:
     - micropip/_vendored/packaging
+    - micropip/_vendored/nab
   recursive: true
 
 python:

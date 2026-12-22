@@ -1,5 +1,6 @@
 __pycache__
 micropip/_version.py
+micropip/_vendored/nab_resolver/
 *.egg-info
 dist/
 build/
