@@ -17,10 +17,10 @@ from .installer import Installer
 from .logging import indent_log, setup_logging
 from .package import PackageDict, PackageMetadata
 from .resolution import InstallResult, Resolution, ResolveRequest
-from .resolver import Resolver
+from .resolver import BaseResolver, Resolver
 from .sources import Source
 
-ResolverFactory = Callable[[CompatibilityLayer, ResolveRequest], Resolver]
+ResolverFactory = Callable[[CompatibilityLayer, ResolveRequest], BaseResolver]
 """
 Creates the resolver for a request: called as ``factory(compat_layer, request)``.
 A :py:class:`~micropip.resolver.Resolver` subclass is a resolver factory.

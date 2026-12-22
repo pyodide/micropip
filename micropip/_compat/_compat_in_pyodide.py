@@ -1,13 +1,17 @@
 import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, override
+from urllib.parse import unquote, urljoin, urlparse
 
-from pyodide.ffi import create_proxy, to_js
+from pyodide.ffi import JsException, create_proxy, to_js
 from pyodide.http import pyfetch
 
-from .._vendored.packaging.src.packaging.utils import canonicalize_name
+from .._vendored.packaging.src.packaging.utils import (
+    InvalidWheelFilename,
+    canonicalize_name,
+)
+from ..wheelinfo import WheelInfo
 from ._pyodide_lock import freeze_lockfile
 from .compatibility_layer import (
     CompatibilityLayer,
@@ -71,6 +75,34 @@ class PyodideLockFile(LockFile):
             requires=list(package.get("depends", [])),
         )
 
+    @override
+    def get_wheel(self, name: str) -> WheelInfo | None:
+        package = self.packages.get(name)
+        if package is None:
+            return None
+
+        url = urljoin(self.base_url or "", package["file_name"])
+
+        # Node can load a distribution from a local directory.
+        if url.startswith("/"):
+            url = Path(url).as_uri()
+
+        try:
+            wheel = WheelInfo.from_url(url)
+        except InvalidWheelFilename:
+            # A runtime resource may use a URL without a wheel filename.
+            return None
+
+        wheel.sha256 = package["sha256"]
+
+        # In Node, loadPackage checks the local package cache before the CDN.
+        if wheel.parsed_url.scheme == "file" and package["file_name"] == wheel.filename:
+            cdn = pyodide_js._api.config.cdnUrl
+            if cdn:
+                wheel.fallback_url = urljoin(cdn, wheel.filename)
+
+        return wheel
+
     async def load(self, names: list[str]) -> list[str]:
         # What is loaded is decided by checking pyodide.loadedPackages after
         # the call, so this works whichever way loadPackage reports failures:
@@ -128,7 +160,16 @@ class PyodideCompatibilityLayer(CompatibilityLayer):
                 return FetchResponse(Path(parsed_url.path).read_bytes())
             case "file":
                 # A path in the native file system (Node.js only)
-                return FetchResponse((await loadBinaryFile(parsed_url.path)).to_bytes())
+                path = unquote(parsed_url.path)
+                try:
+                    data = await loadBinaryFile(path)
+                except JsException as error:
+                    if getattr(error, "code", None) != "ENOENT":
+                        raise
+
+                    raise FileNotFoundError(path) from error
+
+                return FetchResponse(data.to_bytes())
             case "http" | "https" | "":
                 # An empty scheme is a URL relative to the page
                 pass
