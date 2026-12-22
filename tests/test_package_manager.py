@@ -276,6 +276,8 @@ def test_runtime_wheel_matches_lock(selenium_standalone_micropip):
         package = lockfile_packages.to_py()["pyparsing"]
 
         wheel = lock.get_wheel("pyparsing")
+        assert wheel.has_metadata
+
         response = await layer.fetch(wheel.url, FetchOptions())
         wheel.set_data(response.content)
         wheel.validate_checksum()
@@ -283,6 +285,10 @@ def test_runtime_wheel_matches_lock(selenium_standalone_micropip):
         assert wheel.filename == package["file_name"]
         assert wheel.sha256 == package["sha256"]
         assert lock.get_wheel("absent") is None
+
+        # A runtime can rebuild a wheel without changing the filename.
+        lock.packages["pyparsing"]["sha256"] = "0" * 64
+        assert not lock.get_wheel("pyparsing").has_metadata
 
     run(selenium_standalone_micropip)
 

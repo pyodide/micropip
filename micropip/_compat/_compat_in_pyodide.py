@@ -1,8 +1,11 @@
+import json
 import logging
 from collections.abc import Iterator
+from functools import cache
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, override
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse, urlunsplit
 
 from pyodide.ffi import JsException, create_proxy, to_js
 from pyodide.http import pyfetch
@@ -42,6 +45,20 @@ _message_callback = create_proxy(logger.info)
 _error_callback = create_proxy(logger.warning)
 
 
+@cache
+def _runtime_data(resource: str) -> dict[str, list[str]]:
+    return json.loads(files(__package__).joinpath(resource).read_bytes())
+
+
+def _wheel_data(resource: str, filename: str, digest: str) -> list[str] | None:
+    # A different build of the same release can have different dependencies.
+    record = _runtime_data(resource).get(digest)
+    if record and record[0] == filename:
+        return record[1:]
+
+    return None
+
+
 class PyodideLockFile(LockFile):
     """
     The ``pyodide-lock.json`` that Pyodide was loaded with.
@@ -68,11 +85,19 @@ class PyodideLockFile(LockFile):
 
     @staticmethod
     def _locked_package(name: str, package: dict[str, Any]) -> LockedPackage:
+        requires = list(package.get("depends", []))
+
+        # Pyodide can supply a dependency without listing it under this package.
+        missing = _wheel_data(
+            "pyodide-dependencies.json",
+            package.get("file_name", ""),
+            package.get("sha256", ""),
+        )
+        if missing:
+            requires.extend(missing)
+
         return LockedPackage(
-            name=name,
-            version=str(package["version"]),
-            # pyodide-lock.json only records the names of dependencies
-            requires=list(package.get("depends", [])),
+            name=name, version=str(package["version"]), requires=requires
         )
 
     @override
@@ -81,11 +106,16 @@ class PyodideLockFile(LockFile):
         if package is None:
             return None
 
-        url = urljoin(self.base_url or "", package["file_name"])
+        base = self.base_url or ""
+        filename = package["file_name"]
 
-        # Node can load a distribution from a local directory.
-        if url.startswith("/"):
-            url = Path(url).as_uri()
+        if (base or filename).startswith("/") and not urlparse(filename).scheme:
+            # Quote the whole Node path so '#' and '?' stay in the directory name.
+            # Path.as_uri() would load urllib.request on Python 3.14.
+            path = Path(base) / filename
+            url = urlunsplit(("file", "", quote(str(path)), "", ""))
+        else:
+            url = urljoin(base, filename)
 
         try:
             wheel = WheelInfo.from_url(url)
@@ -96,10 +126,17 @@ class PyodideLockFile(LockFile):
         wheel.sha256 = package["sha256"]
 
         # In Node, loadPackage checks the local package cache before the CDN.
-        if wheel.parsed_url.scheme == "file" and package["file_name"] == wheel.filename:
+        if wheel.parsed_url.scheme == "file" and filename == wheel.filename:
             cdn = pyodide_js._api.config.cdnUrl
             if cdn:
                 wheel.fallback_url = urljoin(cdn, wheel.filename)
+
+        if wheel.platform_independent and not package.get("depends"):
+            headers = _wheel_data(
+                "pyodide-metadata.json", wheel.filename, package["sha256"]
+            )
+            if headers is not None:
+                wheel.set_pep658_metadata("\n".join(headers).encode())
 
         return wheel
 
