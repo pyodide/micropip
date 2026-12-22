@@ -51,6 +51,11 @@ class WheelInfo:
         self.yanked = bool(self.yanked_reason)
 
     @property
+    def platform_independent(self) -> bool:
+        """Whether the filename includes a tag for all platforms."""
+        return any(tag.platform == "any" for tag in self.tags)
+
+    @property
     def best_tag_index(self) -> int | None:
         """
         Returns an index if a compatible tag exists, otherwise None.

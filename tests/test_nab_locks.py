@@ -248,3 +248,46 @@ async def test_prerelease_can_replace_an_unusable_runtime_package(
 
     assert [wheel.url for wheel in plan.wheels] == [preview.url]
     assert not plan.lockfile_packages
+
+
+async def test_fixed_lock_tracks_shared_cycles_and_original_roots(nab_client):
+    reads = []
+
+    class ObservedLock(DictLockFile):
+        @override
+        def get(self, name):
+            reads.append(name)
+            return super().get(name)
+
+    nab_client.compat_layer.lockfile = ObservedLock(
+        {
+            "one": LockedPackage("one", "1", ["Other_Pkg"]),
+            "other-pkg": LockedPackage("other-pkg", "2", ["one"]),
+            "unused": LockedPackage("unused", "3"),
+        }
+    )
+
+    plan = await nab_client.resolve(["One", "other.pkg", "One"], index_urls=["PYODIDE"])
+
+    assert plan.requested_by == {
+        "one": ["One", "other.pkg"],
+        "other-pkg": ["One", "other.pkg"],
+    }
+    assert len(plan.lockfile_packages) == 2
+    assert sorted(reads) == ["one", "other-pkg"]
+    assert not plan.wheels
+
+
+async def test_fixed_lock_defers_when_a_child_needs_search(nab_client, fake_index):
+    nab_client.compat_layer.lockfile = DictLockFile(
+        {
+            "app": LockedPackage("app", "1", ["missing>=2"]),
+            "missing": LockedPackage("missing", "1"),
+        }
+    )
+    newer = fake_index.add_pkg_version("missing", "2")
+
+    plan = await nab_client.resolve("app", index_urls=["PYODIDE", fake_index.url])
+
+    assert [w.url for w in plan.wheels] == [newer.url]
+    assert [p.name for p in plan.lockfile_packages] == ["app"]

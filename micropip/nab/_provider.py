@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from itertools import chain
 
 from .._compat import LockedPackage
 from .._vendored.nab_resolver.errors import ResolutionError
@@ -56,11 +55,9 @@ class Provider(BaseProvider[Package, Version]):
             if req.specifier
         }
 
-        for req in chain(constraints.values(), (req for _, req in roots)):
-            if req.url is not None:
-                name = canonicalize_name(req.name)
-                if self.urls.setdefault(name, req.url) != req.url:
-                    raise ResolutionError(f"Conflicting wheel URLs for {name}.")
+        for name, url in catalogue.direct_urls(roots):
+            if self.urls.setdefault(name, url) != url:
+                raise ResolutionError(f"Conflicting wheel URLs for {name}.")
 
     def format_range(self, allowed: RangeProtocol[Version]) -> str:
         specifiers = _versions(allowed).to_specifier_set()
@@ -81,11 +78,13 @@ class Provider(BaseProvider[Package, Version]):
         constraint = self.constraints.get(Package(name)) if self.constraints else None
         return bounds if constraint is None else bounds & constraint
 
-    async def prepare(self, package: Package, allowed: RangeProtocol[Version]) -> None:
+    async def prepare(
+        self, package: Package, allowed: RangeProtocol[Version]
+    ) -> list[Package] | None:
         if package == self._interpreter:
             # Only incompatible files add a requirement on the fixed interpreter.
             self.choice = None
-            return
+            return None
 
         if package.release is None:
             bounds = (
@@ -105,6 +104,8 @@ class Provider(BaseProvider[Package, Version]):
             self.dependencies[package, version] = await self._dependencies(
                 package, version
             )
+
+        return self.catalogue.take_missing()
 
     async def _select(self, name: str, allowed: VersionRange) -> Version | None:
         direct = (
@@ -152,7 +153,7 @@ class Provider(BaseProvider[Package, Version]):
                         return version
                 continue
 
-            index = await self.catalogue.listing(name, position, source)
+            index = await self.catalogue.listing(name, position, source, allowed)
             if index is None:
                 continue
 
@@ -284,8 +285,18 @@ class Provider(BaseProvider[Package, Version]):
         conflict_counts: Mapping[Package, int],
         culprit_counts: Mapping[Package, int] | None = None,
     ) -> int:
-        # Rule out a missing file or incompatible interpreter before a new release.
-        return 0 if package.release is not None or package == self._interpreter else 1
+        if package.release is not None or package == self._interpreter:
+            return 0
+
+        # Prefer confirmed misses, but never order usable files by arrival time.
+        name = package.name
+        if self.catalogue.unlisted(name):
+            return 0
+
+        self.catalogue.start_lookup(
+            name, self._bounds(name, version_range), self.urls.get(name)
+        )
+        return 1
 
     def widen_decision(self, package: Package, version: Version) -> None:
         return None
