@@ -7,6 +7,7 @@ import zipfile
 from collections.abc import Iterable
 from pathlib import Path
 
+from ._vendored.packaging.src.packaging.markers import prepare_environment
 from ._vendored.packaging.src.packaging.requirements import Requirement
 from ._vendored.packaging.src.packaging.utils import canonicalize_name
 
@@ -19,13 +20,9 @@ def safe_name(name):
     return re.sub("[^A-Za-z0-9.]+", "-", name)
 
 
-def safe_extra(extra):
-    """Convert an arbitrary string to a standard 'extra' name
-
-    Any runs of non-alphanumeric characters are replaced with a single '_',
-    and the result is always lowercased.
-    """
-    return re.sub("[^A-Za-z0-9.-]+", "_", extra).lower()
+def safe_extra(extra: str) -> str:
+    """Allow legacy separators and compare extras by their normalized name."""
+    return canonicalize_name(safe_name(extra))
 
 
 # Vendored from pip
@@ -65,66 +62,86 @@ def wheel_dist_info_dir(source: zipfile.ZipFile, name: str) -> str:
     return info_dir
 
 
+class UnknownExtra(KeyError):
+    """A wheel does not provide the requested extra."""
+
+
 class Metadata:
     """
     Represents a metadata file in a wheel
     """
 
     PKG_INFO = "METADATA"
-    REQUIRES_DIST = "Requires-Dist:"
-    PROVIDES_EXTRA = "Provides-Extra:"
 
     def __init__(self, metadata: Path | zipfile.Path | bytes):
-        self.metadata: list[str] = []
+        data = metadata if isinstance(metadata, bytes) else metadata.read_bytes()
 
-        if isinstance(metadata, Path | zipfile.Path):
-            self.metadata = metadata.read_text(encoding="utf-8").splitlines()
-        elif isinstance(metadata, bytes):
-            self.metadata = metadata.decode("utf-8").splitlines()
+        # The description can be large and include examples of dependency headers.
+        end = re.search(rb"\r?\n\r?\n", data)
+        headers = data[: end.start()] if end else data
+        unfolded = re.sub(rb"\r?\n[ \t]+", b" ", headers)
+        self.metadata = unfolded.decode("utf-8").splitlines()
 
-        self.deps = self._compute_dependencies()
-
-    def _parse_requirement(self, line: str) -> Requirement:
-        line = line[len(self.REQUIRES_DIST) :]
-        if " #" in line:
-            line = line[: line.find(" #")]
-
-        return Requirement(line.strip())
-
-    def _compute_dependencies(self) -> dict[str | None, frozenset[Requirement]]:
-        """
-        Compute the dependencies of the metadata file
-        """
-        deps: dict[str | None, frozenset[Requirement]] = {}
-        reqs: list[Requirement] = []
-        extras: list[str] = []
-
-        def reqs_for_extra(extra: str | None) -> Iterable[Requirement]:
-            environment = {"extra": extra} if extra else None
-            for req in reqs:
-                if not req.marker or req.marker.evaluate(environment):
-                    yield req
-
+        self.requires_python: str | None = None
+        self._requirements: list[Requirement] = []
+        self._extras: set[str] = set()
         for line in self.metadata:
-            if line.startswith(self.REQUIRES_DIST):
-                reqs.append(self._parse_requirement(line))
-            elif line.startswith(self.PROVIDES_EXTRA):
-                extras.append(line[len(self.PROVIDES_EXTRA) :].strip())
+            key, separator, value = line.partition(":")
+            if not separator:
+                continue
 
-        deps[None] = frozenset(reqs_for_extra(None))
-        for extra in extras:
-            deps[safe_extra(extra)] = frozenset(reqs_for_extra(extra)) - deps[None]
+            key = key.lower()
+            if key == "requires-python":
+                self.requires_python = value.strip()
+            elif key == "requires-dist":
+                self._requirements.append(Requirement(value.partition(" #")[0].strip()))
+            elif key == "provides-extra":
+                self._extras.add(safe_extra(value.strip()))
+
+        self._active: dict[str, tuple[Requirement, ...]] = {}
+
+    def _matching_requirements(
+        self, extra: str, environment: dict[str, str] | None
+    ) -> tuple[Requirement, ...]:
+        if not self._requirements:
+            return ()
+
+        # Requests can override the target environment independently.
+        if environment is None and extra in self._active:
+            return self._active[extra]
+
+        context = prepare_environment({**(environment or {}), "extra": extra})
+        matches = tuple(
+            req
+            for req in self._requirements
+            if req.marker is None or req.marker.evaluate_prepared(context)
+        )
+        if environment is None:
+            self._active[extra] = matches
+
+        return matches
+
+    @property
+    def deps(self) -> dict[str | None, frozenset[Requirement]]:
+        """Base and optional dependencies for the current interpreter."""
+        base = frozenset(self._matching_requirements("", None))
+        deps: dict[str | None, frozenset[Requirement]] = {None: base}
+        for extra in self._extras:
+            deps[extra] = frozenset(self._matching_requirements(extra, None)) - base
 
         return deps
 
-    def requires(self, extras: Iterable[str] = ()) -> list[Requirement]:
-        """List of Requirements needed for this distro if `extras` are used"""
-        deps: list[Requirement] = []
+    def requires(
+        self, extras: Iterable[str] = (), *, environment: dict[str, str] | None = None
+    ) -> list[Requirement]:
+        """Return base requirements followed by those of the requested extras."""
+        active = list(self._matching_requirements("", environment))
+        for key in sorted(extras):
+            extra = safe_extra(key)
+            if extra not in self._extras:
+                raise UnknownExtra(f"Unknown extra {key!r}")
 
-        deps.extend(self.deps.get(None, ()))
-        for ext in extras:
-            try:
-                deps.extend(self.deps[safe_extra(ext)])
-            except KeyError:
-                raise KeyError(f"Unknown extra {ext!r}") from None
-        return deps
+            active.extend(self._matching_requirements(extra, environment))
+
+        # One marker can match several extras. Preserve declaration order within each.
+        return list(dict.fromkeys(active))

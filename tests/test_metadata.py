@@ -2,6 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from micropip.metadata import Metadata, UnknownExtra
+
 TEST_METADATA_DIR = Path(__file__).parent / "test_data" / "metadata"
 
 
@@ -29,8 +31,6 @@ TEST_METADATA_DIR = Path(__file__).parent / "test_data" / "metadata"
     ],
 )
 def test_Metadata_requires(metadata_path, extras, expected):
-    from micropip.metadata import Metadata
-
     metadata = (TEST_METADATA_DIR / metadata_path).read_bytes()
     m = Metadata(metadata)
 
@@ -40,21 +40,17 @@ def test_Metadata_requires(metadata_path, extras, expected):
 
 
 def test_Metadata_extra_invalid():
-    from micropip.metadata import Metadata
-
     metadata = (
         TEST_METADATA_DIR / "boto3-1.28.51-py3-none-any.whl.metadata"
     ).read_bytes()
     m = Metadata(metadata)
     extras = ("invalid",)
 
-    with pytest.raises(KeyError, match="Unknown extra"):
+    with pytest.raises(UnknownExtra, match="Unknown extra"):
         m.requires(extras)
 
 
 def test_Metadata_marker():
-    from micropip.metadata import Metadata
-
     metadata = (
         TEST_METADATA_DIR / "urllib3-2.0.5-py3-none-any.whl.metadata"
     ).read_bytes()
@@ -75,8 +71,6 @@ def test_Metadata_marker():
 
 
 def test_Metadata_extra_of_requires():
-    from micropip.metadata import Metadata
-
     metadata = (
         TEST_METADATA_DIR / "boto3-1.28.51-py3-none-any.whl.metadata"
     ).read_bytes()
@@ -88,3 +82,45 @@ def test_Metadata_extra_of_requires():
 
     assert "botocore" in reqs_set
     assert reqs_set["botocore"] == {"crt"}
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_dependencies_stop_at_the_description(newline):
+    data = newline.join(
+        [
+            b"Metadata-Version: 2.1",
+            b"requires-Dist: real",
+            b"    >=1",
+            b"",
+            b"Requires-Dist: example",
+            b"Requires-Python: >=4",
+        ]
+    )
+
+    metadata = Metadata(data)
+
+    assert [str(req) for req in metadata.requires()] == ["real>=1"]
+    assert metadata.requires_python is None
+
+
+def test_requested_extras_use_separate_marker_contexts():
+    metadata = Metadata(
+        b"Provides-Extra: Fast_Path\n"
+        b"Provides-Extra: secure\n"
+        b"Requires-Dist: core\n"
+        b"Requires-Dist: shared; extra == 'fast-path' or extra == 'secure'\n"
+        b"Requires-Dist: fast-only; extra == 'fast-path' and python_version >= '3.13'\n"
+        b"Requires-Dist: neither; extra == 'fast-path' and extra == 'secure'\n"
+    )
+
+    current = metadata.requires(["fast.path"])
+    combined = metadata.requires(
+        {"secure", "fast-path"}, environment={"python_version": "3.13"}
+    )
+    earlier = metadata.requires(["fast-path"], environment={"python_version": "3.12"})
+
+    assert [req.name for req in combined] == ["core", "shared", "fast-only"]
+    assert [req.name for req in earlier] == ["core", "shared"]
+    assert [req.name for req in metadata.requires()] == ["core"]
+    assert metadata.requires(["fast-path"]) == current
+    assert {req.name for req in metadata.deps["secure"]} == {"shared"}

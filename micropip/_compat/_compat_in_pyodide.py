@@ -1,13 +1,20 @@
+import json
 import logging
 from collections.abc import Iterator
+from functools import cache
+from importlib.resources import files
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, override
+from urllib.parse import quote, unquote, urljoin, urlparse, urlunsplit
 
-from pyodide.ffi import create_proxy, to_js
+from pyodide.ffi import JsException, create_proxy, to_js
 from pyodide.http import pyfetch
 
-from .._vendored.packaging.src.packaging.utils import canonicalize_name
+from .._vendored.packaging.src.packaging.utils import (
+    InvalidWheelFilename,
+    canonicalize_name,
+)
+from ..wheelinfo import WheelInfo
 from ._pyodide_lock import freeze_lockfile
 from .compatibility_layer import (
     CompatibilityLayer,
@@ -38,6 +45,20 @@ _message_callback = create_proxy(logger.info)
 _error_callback = create_proxy(logger.warning)
 
 
+@cache
+def _runtime_data(resource: str) -> dict[str, list[str]]:
+    return json.loads(files(__package__).joinpath(resource).read_bytes())
+
+
+def _wheel_data(resource: str, filename: str, digest: str) -> list[str] | None:
+    # A different build of the same release can have different dependencies.
+    record = _runtime_data(resource).get(digest)
+    if record and record[0] == filename:
+        return record[1:]
+
+    return None
+
+
 class PyodideLockFile(LockFile):
     """
     The ``pyodide-lock.json`` that Pyodide was loaded with.
@@ -64,12 +85,60 @@ class PyodideLockFile(LockFile):
 
     @staticmethod
     def _locked_package(name: str, package: dict[str, Any]) -> LockedPackage:
-        return LockedPackage(
-            name=name,
-            version=str(package["version"]),
-            # pyodide-lock.json only records the names of dependencies
-            requires=list(package.get("depends", [])),
+        requires = list(package.get("depends", []))
+
+        # Pyodide can supply a dependency without listing it under this package.
+        missing = _wheel_data(
+            "pyodide-dependencies.json",
+            package.get("file_name", ""),
+            package.get("sha256", ""),
         )
+        if missing:
+            requires.extend(missing)
+
+        return LockedPackage(
+            name=name, version=str(package["version"]), requires=requires
+        )
+
+    @override
+    def get_wheel(self, name: str) -> WheelInfo | None:
+        package = self.packages.get(name)
+        if package is None:
+            return None
+
+        base = self.base_url or ""
+        filename = package["file_name"]
+
+        if (base or filename).startswith("/") and not urlparse(filename).scheme:
+            # Quote the whole Node path so '#' and '?' stay in the directory name.
+            # Path.as_uri() would load urllib.request on Python 3.14.
+            path = Path(base) / filename
+            url = urlunsplit(("file", "", quote(str(path)), "", ""))
+        else:
+            url = urljoin(base, filename)
+
+        try:
+            wheel = WheelInfo.from_url(url)
+        except InvalidWheelFilename:
+            # A runtime resource may use a URL without a wheel filename.
+            return None
+
+        wheel.sha256 = package["sha256"]
+
+        # In Node, loadPackage checks the local package cache before the CDN.
+        if wheel.parsed_url.scheme == "file" and filename == wheel.filename:
+            cdn = pyodide_js._api.config.cdnUrl
+            if cdn:
+                wheel.fallback_url = urljoin(cdn, wheel.filename)
+
+        if wheel.platform_independent and not package.get("depends"):
+            headers = _wheel_data(
+                "pyodide-metadata.json", wheel.filename, package["sha256"]
+            )
+            if headers is not None:
+                wheel.set_pep658_metadata("\n".join(headers).encode())
+
+        return wheel
 
     async def load(self, names: list[str]) -> list[str]:
         # What is loaded is decided by checking pyodide.loadedPackages after
@@ -128,7 +197,16 @@ class PyodideCompatibilityLayer(CompatibilityLayer):
                 return FetchResponse(Path(parsed_url.path).read_bytes())
             case "file":
                 # A path in the native file system (Node.js only)
-                return FetchResponse((await loadBinaryFile(parsed_url.path)).to_bytes())
+                path = unquote(parsed_url.path)
+                try:
+                    data = await loadBinaryFile(path)
+                except JsException as error:
+                    if getattr(error, "code", None) != "ENOENT":
+                        raise
+
+                    raise FileNotFoundError(path) from error
+
+                return FetchResponse(data.to_bytes())
             case "http" | "https" | "":
                 # An empty scheme is a URL relative to the page
                 pass

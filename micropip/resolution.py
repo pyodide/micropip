@@ -123,10 +123,9 @@ class Resolution:
     unsatisfied: list[UnsatisfiedRequirement] = field(default_factory=list)
     """
     Requirements that conflict with the version selected for another
-    requirement. micropip's resolver doesn't backtrack: it keeps the version
-    selected first, logs a warning and records the conflict here, so the
-    packages can still be installed. Check this list to fail (or warn) instead,
-    e.g.::
+    requirement. The default resolver only returns consistent plans, so this
+    list is empty. The earlier :py:class:`micropip.resolver.Resolver` keeps
+    the first version it selected and records conflicts here, e.g.::
 
         resolution = await client.resolve(requirements)
         for conflict in resolution.unsatisfied:

@@ -8,7 +8,13 @@
 import functools
 import random
 
+import pytest
 from pytest_pyodide import run_in_pyodide
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_remote_indexes(pytestconfig):
+    pytestconfig.getoption("--run-remote-index-tests", skip=True)
 
 
 @run_in_pyodide
@@ -47,8 +53,7 @@ def _random_pypi_packages(k: int) -> list[str]:
 # 1) PyPI
 
 
-def test_pypi_json_api(selenium_standalone_micropip, pytestconfig):
-    pytestconfig.getoption("--run-remote-index-tests", skip=True)
+def test_pypi_json_api(selenium_standalone_micropip):
     PYPI_PACKAGES = _random_pypi_packages(k=10)
     _query(
         selenium_standalone_micropip,
@@ -58,8 +63,7 @@ def test_pypi_json_api(selenium_standalone_micropip, pytestconfig):
     )
 
 
-def test_pypi_simple_json_api(selenium_standalone_micropip, pytestconfig):
-    pytestconfig.getoption("--run-remote-index-tests", skip=True)
+def test_pypi_simple_json_api(selenium_standalone_micropip):
     PYPI_PACKAGES = _random_pypi_packages(k=10)
     _query(
         selenium_standalone_micropip,

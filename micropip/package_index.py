@@ -58,12 +58,19 @@ class ProjectFile:
         # project (thousands for e.g. numpy), and most URLs are absolute.
         if base_url and "://" not in url:
             url = urljoin(base_url, url)
+
+        # An explicit false value takes precedence over legacy metadata keys.
+        metadata = data.get("core-metadata")
+        if metadata is None:
+            metadata = data.get(
+                "dist-info-metadata", data.get("data-dist-info-metadata")
+            )
+
         return cls(
             filename=data["filename"],
             url=url,
             hashes=data.get("hashes") or data.get("digests") or {},
-            core_metadata=data.get("core-metadata")
-            or data.get("data-dist-info-metadata"),
+            core_metadata=metadata,
             yanked=data.get("yanked", False),
             requires_python=data.get("requires-python") or data.get("requires_python"),
             size=data.get("size"),
@@ -245,6 +252,7 @@ class ProjectInfo:
                 core_metadata=file.core_metadata,
                 yanked_reason=file.yanked,
                 best_tag_index=tag_index,
+                requires_python=file.requires_python,
             )
 
     @classmethod

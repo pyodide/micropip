@@ -83,9 +83,8 @@ async def test_resolver_factory_with_settings(host_compat_layer):
     await client.resolve("dummy")
     assert calls == [(host_compat_layer, ["dummy"], "dummy==1.0")]
 
-    # A subclass of Client can still set the factory as a class attribute
     class MyClient(Client):
-        resolver = functools.partial(PinningResolver, pin="other")
+        resolver = staticmethod(functools.partial(PinningResolver, pin="other"))
 
     await MyClient(compat=host_compat_layer).resolve("dummy")
     assert calls[-1][2] == "other"
@@ -261,6 +260,35 @@ def test_pyodide_lockfile_iter(selenium_standalone_micropip):
         numpy = packages["numpy"]
         assert numpy.version == raw["numpy"]["version"]
         assert numpy.requires == raw["numpy"]["depends"]
+
+    run(selenium_standalone_micropip)
+
+
+def test_runtime_wheel_matches_lock(selenium_standalone_micropip):
+    @run_in_pyodide
+    async def run(selenium):
+        from pyodide_js._api import lockfile_packages
+
+        from micropip.compat import FetchOptions, PyodideCompatibilityLayer
+
+        layer = PyodideCompatibilityLayer()
+        lock = layer.lockfile
+        package = lockfile_packages.to_py()["pyparsing"]
+
+        wheel = lock.get_wheel("pyparsing")
+        assert wheel.has_metadata
+
+        response = await layer.fetch(wheel.url, FetchOptions())
+        wheel.set_data(response.content)
+        wheel.validate_checksum()
+
+        assert wheel.filename == package["file_name"]
+        assert wheel.sha256 == package["sha256"]
+        assert lock.get_wheel("absent") is None
+
+        # A runtime can rebuild a wheel without changing the filename.
+        lock.packages["pyparsing"]["sha256"] = "0" * 64
+        assert not lock.get_wheel("pyparsing").has_metadata
 
     run(selenium_standalone_micropip)
 

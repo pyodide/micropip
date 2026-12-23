@@ -169,26 +169,63 @@ async for result in client.install_resolution(resolution):
 
 `resolution.requested_by` maps each package to install (by canonicalized name) to
 the top-level requirements, as written, that pulled it in.
-`resolution.unsatisfied` lists requirements that conflict with the version
-selected for another requirement (micropip keeps the first one and warns); check
-it to fail on conflicts instead. Wheels are downloaded
-by `install_resolution()`; `resolve()` only fetches their metadata when the index
-provides it.
 
-## Replacing the resolver or the installer
+## How the default resolver chooses packages
 
-Pass `resolver` or `installer` to {any}`micropip.Client`. To change one step,
-subclass {any}`micropip.resolver.Resolver` or
-{any}`micropip.installer.Installer`:
+`micropip.install()` and new clients use {any}`micropip.nab.NabResolver`.
+If two packages require different versions of a dependency, micropip tries
+another release or another compatible wheel of the same release. If no
+combination works, installation raises `ValueError` before changing the
+environment.
+
+With `keep_going=True`, `resolve()` keeps the earliest requests that work
+together and lists the failures in `resolution.failed`. Use
+`install_resolution()` to install that partial plan. The higher-level
+`install()` still raises if any request failed.
+
+Micropip looks up independent projects concurrently. When an index provides
+separate metadata, micropip can check several versions before downloading
+the selected wheel. Otherwise it may need to download wheels one at a time
+to read their dependencies. It keeps the selected wheels for installation.
+
+A custom index usually takes precedence over the runtime lock. Micropip
+prefers a compatible stable version from the lock over a withdrawn release
+or a pre-release chosen only as a fallback. Use `pre=True` to allow
+pre-releases, or put `"PYODIDE"` first to prefer the runtime packages.
+
+A runtime lock may omit version bounds, extras or entire dependencies.
+For the supported Pyodide releases, micropip supplements the lock with
+requirements from the matching wheels. A custom lock should list its
+dependencies in `LockedPackage.requires`, including any version bounds.
+
+Implement `LockFile.get_wheel()` to let micropip check the runtime wheel when
+a dependency changes version, a pure Python package has no listed
+dependencies, or a request includes extras. The runtime still installs
+the package through `LockFile.load()`.
+
+To keep the first version selected and inspect warnings about conflicts
+in `resolution.unsatisfied`, use the earlier resolver on a separate client.
 
 ```python
 from micropip.resolver import Resolver
 
+legacy = micropip.Client(resolver=Resolver)
+```
 
-class LoggingResolver(Resolver):
-    async def query_package(self, name, index_urls=None):
-        print(f"Looking up {name}")
-        return await super().query_package(name, index_urls)
+## Replacing the resolver or the installer
+
+Pass `resolver` or `installer` to {any}`micropip.Client`. To change how
+micropip looks up packages, provide a {any}`micropip.sources.Source`.
+To customize the default resolver’s downloads, subclass it.
+
+```python
+from micropip.nab import NabResolver
+
+
+class LoggingResolver(NabResolver):
+    async def download_wheel(self, wheel):
+        print(f"Downloading {wheel.filename}")
+        await super().download_wheel(wheel)
 
 
 client = micropip.Client(resolver=LoggingResolver)
@@ -201,6 +238,10 @@ and `installer(compat_layer)`. To pass settings to a subclass, use
 ```python
 client = micropip.Client(resolver=functools.partial(MyResolver, setting="..."))
 ```
+
+If you set a partial on a `Client` subclass, wrap it in `staticmethod`.
+In Python 3.14 and later, accessing a partial through an instance otherwise
+passes that instance as the first argument.
 
 A different resolver only needs the same contract: the factory is called
 with `(compat_layer, request)`, where `request` is a

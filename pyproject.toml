@@ -42,8 +42,25 @@ source = "vcs"
 [tool.hatch.build.hooks.vcs]
 version-file = "micropip/_version.py"
 
-[tool.hatch.build.targets.sdist]
+[tool.hatch.build.targets.wheel]
+dev-mode-dirs = ["."]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.hatch.build.targets.wheel.sources]
+"micropip/_vendored/nab/nab-resolver/src" = "micropip/_vendored"
+
+[tool.hatch.build.targets.wheel.force-include]
+"micropip/_vendored/nab/nab-resolver/LICENSE" = "micropip/_vendored/nab_resolver/LICENSE"
+
+[tool.hatch.build]
 exclude = [
+  "micropip/_vendored/nab_resolver",
+  "micropip/_vendored/nab/**",
+  "!micropip/_vendored/nab/nab-resolver/LICENSE",
+  "!micropip/_vendored/nab/nab-resolver/src/nab_resolver/**",
+  "micropip/_vendored/nab/nab-resolver/src/nab_resolver/testing.py",
+  "micropip/_vendored/nab/nab-resolver/src/nab_resolver/_search/README.md",
   "micropip/_vendored/packaging/.git",
   "micropip/_vendored/packaging/.github/**",
   "micropip/_vendored/packaging/.gitignore",
@@ -98,4 +115,4 @@ module = "micropip._vendored.*"
 warn_unreachable = false
 
 [tool.pytest.ini_options]
-addopts = "--ignore=micropip/_vendored --ignore=micropip/_compat --doctest-modules"
+addopts = "--ignore=hatch_build.py --ignore=micropip/_vendored --ignore=micropip/_compat --doctest-modules"

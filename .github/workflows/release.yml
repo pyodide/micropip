@@ -12,31 +12,7 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: 3.13
-
-      # IMPORTANT: always build sdist, and then the wheel from
-      # the sdist (like it is currently done here). This is
-      # because we want to ensure that no extra files get
-      # copied, which can be the case with building in-tree.
-      # The MANIFEST.in file ensures that the sdist doesn't
-      # contain any unnecessary files.
-      - name: Build package distributions
-        run: pipx run build
-
-      - name: Store the distribution packages
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: python-package-distributions
-          path: dist/
-          if-no-files-found: error
+    uses: ./.github/workflows/build.yml
 
   deploy:
     runs-on: ubuntu-latest
