@@ -8,6 +8,7 @@ import json
 from collections.abc import Iterator
 from copy import deepcopy
 from importlib.metadata import Distribution
+from inspect import getmodulename
 from typing import Any
 from urllib.parse import urljoin
 
@@ -77,6 +78,41 @@ def is_valid(entry: dict[str, Any]) -> bool:
     return entry["file_name"] is not None
 
 
+def _distribution_imports(dist: Distribution) -> list[str]:
+    """Find the shortest import names owned by this wheel, not shared namespaces."""
+    declared = dist.metadata.get_all("Import-Name")
+    if declared is not None:
+        # Core metadata 2.5 allows an empty field and a "; private" qualifier.
+        names = {entry.partition(";")[0].strip() for entry in declared}
+        return sorted(names - {""})
+
+    modules = set()
+    for file in dist.files or ():
+        stem = getmodulename(file.name)
+        if not stem:
+            continue
+        parts = file.parts[:-1]
+        if stem != "__init__":
+            parts += (stem,)
+        if (
+            parts
+            and "__pycache__" not in parts
+            and all(p.isidentifier() for p in parts)
+        ):
+            modules.add(parts)
+
+    if not modules:
+        return (dist.read_text("top_level.txt") or "").split()
+
+    # A regular package covers its children. Without an __init__, keep
+    # the dotted names so two wheels under the same namespace can coexist.
+    return sorted(
+        ".".join(parts)
+        for parts in modules
+        if not any(parts[:i] in modules for i in range(1, len(parts)))
+    )
+
+
 def load_pip_package(
     dist: importlib.metadata.Distribution,
     lockfile_packages: dict[str, dict[str, Any]],
@@ -85,7 +121,7 @@ def load_pip_package(
     version = dist.version
     url = dist.read_text("PYODIDE_URL")
     sha256 = dist.read_text("PYODIDE_SHA256")
-    imports = (dist.read_text("top_level.txt") or "").split()
+    imports = _distribution_imports(dist) if url is not None else []
     requires = dist.read_text("PYODIDE_REQUIRES")
     if not requires:
         fix_package_dependencies(name, lockfile_packages)

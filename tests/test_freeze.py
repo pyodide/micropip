@@ -319,6 +319,100 @@ def test_freeze_pyodide_lock_spec_non_normalized_names(
     _assert_micropip_package(lockfile, dep, depends=[], imports=["dep_one"])
 
 
+def test_freeze_record_imports(tmp_path):
+    from importlib.machinery import EXTENSION_SUFFIXES
+    from importlib.metadata import Distribution
+
+    from micropip._compat._pyodide_lock import load_pip_package
+
+    info = tmp_path / "example-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: example\nVersion: 1.0\n")
+    (info / "PYODIDE_URL").write_text("example-1.0-py3-none-any.whl")
+    (info / "PYODIDE_REQUIRES").write_text("[]")
+    files = [
+        "library/submodule.py",
+        "library/__init__.pyc",
+        "library_tools.py",
+        "ns/_native" + EXTENSION_SUFFIXES[0],
+        "ns/__pycache__/cached.pyc",
+        "example-1.0.dist-info/ignored.py",
+        "example-1.0.data/scripts/tool.py",
+        "example.libs/lib.so",
+        "data/readme.txt",
+    ]
+    for name in files:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (info / "RECORD").write_text("".join(f"{name},,\n" for name in files))
+    dist = Distribution.at(info)
+    assert load_pip_package(dist, {})["imports"] == [
+        "library",
+        "library_tools",
+        "ns._native",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        (
+            "Import-Name: acme.demo\nImport-Name: _helper ; private\n",
+            ["_helper", "acme.demo"],
+        ),
+        ("Import-Name:\n", []),
+        ("", ["acme"]),
+    ],
+)
+def test_freeze_import_metadata(tmp_path, declared, expected):
+    from importlib.metadata import Distribution
+
+    from micropip._compat._pyodide_lock import load_pip_package
+
+    info = tmp_path / "demo-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.5\nName: demo\nVersion: 1.0\n" + declared
+    )
+    (info / "PYODIDE_URL").write_text("demo-1.0-py3-none-any.whl")
+    (info / "PYODIDE_REQUIRES").write_text("[]")
+    (info / "top_level.txt").write_text("acme\n")
+    assert load_pip_package(Distribution.at(info), {})["imports"] == expected
+
+
+def test_freeze_namespace_imports(selenium_standalone_micropip, fake_index):
+    """Wheels sharing a namespace need separate keys in Pyodide's import map."""
+    fake_index.add_pkg_version(
+        "acme-red",
+        top_level=["acme"],
+        files={
+            "acme/red/__init__.py": "",
+            "acme/red/helpers.py": "",
+            "acme/red/nested/__init__.py": "",
+        },
+    )
+    fake_index.add_pkg_version(
+        "acme-blue",
+        files={
+            "acme/blue.py": "",
+            "acme/widgets/chart/__init__.py": "",
+            "acme/widgets/data.json": "{}",
+            "BlueTools.py": "",
+        },
+    )
+    result = _install_and_freeze(
+        selenium_standalone_micropip, ["acme-red", "acme-blue"], fake_index.url
+    )
+    packages = _parse_lockfile(result["frozen"]).packages
+    assert packages["acme-red"].imports == ["acme.red"]
+    assert packages["acme-blue"].imports == [
+        "BlueTools",
+        "acme.blue",
+        "acme.widgets.chart",
+    ]
+
+
 def test_freeze_pyodide_lock_spec_extras(selenium_standalone_micropip, fake_index):
     """Dependencies required by a requested extra are recorded in depends."""
     pkg = fake_index.add_pkg_version(
