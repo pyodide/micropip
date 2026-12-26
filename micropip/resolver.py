@@ -21,6 +21,7 @@ from ._vendored.packaging.src.packaging.requirements import (
     Requirement,
 )
 from ._vendored.packaging.src.packaging.utils import canonicalize_name
+from ._vendored.packaging.src.packaging.version import Version
 from .constants import FAQ_URLS, YANKED_WARNING_MESSAGE
 from .package import PackageMetadata
 from .package_index import ProjectInfo
@@ -199,6 +200,14 @@ class Resolver:
     ) -> None:
         wheel = WheelInfo.from_url(req)
         check_compatible(wheel.filename)
+        if wheel.name in self.locked:
+            self._record_requested_by(wheel.name)
+            selected = self.locked[wheel.name].version
+            if wheel.version != Version(selected):
+                self._record_unsatisfied(
+                    Requirement(f"{wheel.name}=={wheel.version}"), selected
+                )
+            return
         return await self.add_wheel(wheel, extras=extras or set(), specifier="")
 
     def check_version_satisfied(
@@ -224,26 +233,14 @@ class Resolver:
         """
         if req.name in self.locked:
             ver = self.locked[req.name].version
-            if not req.specifier.contains(ver, prereleases=True):
-                # micropip's resolver doesn't backtrack. Like pip's legacy
-                # resolver, keep the version that was selected first, warn, and
-                # record it in Resolution.unsatisfied.
+            # A named direct reference has an empty specifier. Its wheel
+            # filename supplies the requested version.
+            if req.url:
+                matches = WheelInfo.from_url(req.url).version == Version(ver)
+            else:
+                matches = req.specifier.contains(ver, prereleases=True)
+            if not matches:
                 self._record_unsatisfied(req, ver)
-                parent = _current_parent.get()
-                root = _current_root.get()
-                needed_by = parent or root
-                logger.warning(
-                    "'%s'%s is not satisfied by %s==%s, which was selected for "
-                    "another requirement; keeping %s==%s. If this causes problems, "
-                    "pin a version of %s that satisfies all requirements.",
-                    req,
-                    f" (needed by '{needed_by}')" if needed_by else "",
-                    req.name,
-                    ver,
-                    req.name,
-                    ver,
-                    req.name,
-                )
             return True, ver
 
         installed = self._installed_version(req.name)
@@ -267,12 +264,29 @@ class Resolver:
             )
 
     def _record_unsatisfied(self, req: Requirement, selected: str) -> None:
+        # The resolver doesn't backtrack. Keep the first version and report
+        # the conflict both in the log and in Resolution.unsatisfied.
+        parent = _current_parent.get()
+        root = _current_root.get()
+        needed_by = parent or root
+        logger.warning(
+            "'%s'%s is not satisfied by %s==%s, which was selected for "
+            "another requirement; keeping %s==%s. If this causes problems, "
+            "pin a version of %s that satisfies all requirements.",
+            req,
+            f" (needed by '{needed_by}')" if needed_by else "",
+            req.name,
+            selected,
+            req.name,
+            selected,
+            req.name,
+        )
         conflict = UnsatisfiedRequirement(
             # A copy: the requirement objects are modified while resolving
             requirement=Requirement(str(req)),
             selected=selected,
-            required_by=_current_parent.get(),
-            root=_current_root.get(),
+            required_by=parent,
+            root=root,
         )
         if conflict not in self.unsatisfied:
             self.unsatisfied.append(conflict)
