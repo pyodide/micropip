@@ -761,6 +761,72 @@ async def test_conflict_between_wheels(host_compat_layer, fake_index, reinstall)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reinstall", [False, True])
+async def test_direct_wheel_selected_once(host_compat_layer, fake_index, reinstall):
+    from micropip.resolver import Resolver
+
+    first = fake_index.add_pkg_version("demo-pkg", "1.0")
+    second = fake_index.add_pkg_version("demo-pkg", "2.0")
+    resolver = Resolver(
+        host_compat_layer,
+        ResolveRequest(
+            requirements=[first.url, first.url, second.url], reinstall=reinstall
+        ),
+    )
+    with _Warnings() as warnings:
+        resolution = await resolver.resolve()
+
+    assert [w.url for w in resolution.wheels] == [first.url]
+    assert resolution.requested_by == {"demo-pkg": [first.url, second.url]}
+    assert len(warnings) == 1
+    [conflict] = resolution.unsatisfied
+    assert str(conflict.requirement) == "demo-pkg==2.0"
+    assert conflict.selected == "1.0"
+    assert conflict.root == second.url
+
+
+@pytest.mark.asyncio
+async def test_direct_wheel_conflicts_with_lockfile(host_compat_layer):
+    from micropip.compat import LockedPackage
+
+    url = "https://example.org/demo_pkg-2.0-py3-none-any.whl"
+    resolver = _lockfile_resolver(
+        host_compat_layer,
+        [LockedPackage(name="demo-pkg", version="1.0")],
+        ["PYODIDE"],
+        requirements=["demo-pkg", url],
+        deps=False,
+    )
+    resolution = await resolver.resolve()
+
+    assert resolution.wheels == []
+    assert [p.version for p in resolution.lockfile_packages] == ["1.0"]
+    assert resolution.requested_by["demo-pkg"] == ["demo-pkg", url]
+    [conflict] = resolution.unsatisfied
+    assert conflict.root == url
+
+
+@pytest.mark.asyncio
+async def test_named_wheel_conflict_in_dependency(host_compat_layer, fake_index):
+    from micropip.resolver import Resolver
+
+    first = fake_index.add_pkg_version("demo-pkg", "1.0")
+    second = fake_index.add_pkg_version("demo-pkg", "2.0")
+    app = fake_index.add_pkg_version("app", requirements=[f"Demo.Pkg @ {second.url}"])
+    resolver = Resolver(
+        host_compat_layer, ResolveRequest(requirements=[first.url, app.url])
+    )
+    resolution = await resolver.resolve()
+
+    assert sorted(w.name for w in resolution.wheels) == ["app", "demo-pkg"]
+    [conflict] = resolution.unsatisfied
+    assert conflict.requirement.url == second.url
+    assert conflict.selected == "1.0"
+    assert conflict.required_by == "app"
+    assert conflict.root == app.url
+
+
+@pytest.mark.asyncio
 async def test_unsatisfied_pin(host_compat_layer, fake_index):
     # A pinned top-level requirement, and a dependency of a dependency that
     # needs a newer version: the conflict is reported in Resolution.unsatisfied
