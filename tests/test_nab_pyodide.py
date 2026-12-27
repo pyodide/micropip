@@ -94,10 +94,14 @@ def test_runtime_dependency_is_importable(selenium_standalone_micropip, fake_ind
 
     @run_in_pyodide()
     async def run(selenium, index):
+        import sys
+
         import micropip
 
-        # Some Pyodide locks omit httpx's dependency on idna.
+        # The runtime supplies idna but omits it from HTTPX's dependencies.
         await micropip.install("web-client", index_urls=["PYODIDE", index])
+
+        assert "micropip._vendored.nab_resolver.resolver" not in sys.modules
 
         import httpx
 

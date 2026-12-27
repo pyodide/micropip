@@ -183,6 +183,10 @@ together and lists the failures in `resolution.failed`. Use
 `install_resolution()` to install that partial plan. The higher-level
 `install()` still raises if any request failed.
 
+A request can mix index wheels and packages from the runtime lock.
+Micropip checks the preferred files together and starts a search if
+a version or source choice needs reconsidering.
+
 Micropip looks up independent projects concurrently. When an index provides
 separate metadata, micropip can check several versions before downloading
 the selected wheel. Otherwise it may need to download wheels one at a time

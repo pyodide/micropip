@@ -1,19 +1,23 @@
 """Backtracking resolution for micropip clients."""
 
-from collections.abc import Collection
-from contextlib import aclosing
-from itertools import chain
-from typing import override
+from __future__ import annotations
 
-from .._compat import CompatibilityLayer, LockedPackage, LockFile
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, override
+
+from .._compat import CompatibilityLayer, LockedPackage
 from .._vendored.packaging.src.packaging.requirements import Requirement
-from .._vendored.packaging.src.packaging.utils import InvalidName, canonicalize_name
+from .._vendored.packaging.src.packaging.utils import canonicalize_name
 from .._vendored.packaging.src.packaging.version import Version
+from ..metadata import UnknownExtra
 from ..package import PackageMetadata
 from ..resolution import Resolution, ResolveRequest
 from ..resolver import BaseResolver, parse_requirement
 from ..sources import LockFileSource, ordered_sources
 from ..wheelinfo import WheelInfo
+
+if TYPE_CHECKING:
+    from ._catalogue import Catalogue, Lookup
 
 type Roots = list[tuple[str, Requirement]]
 
@@ -21,13 +25,6 @@ type Roots = list[tuple[str, Requirement]]
 def new_resolution(request: ResolveRequest) -> Resolution:
     """Carry the caller's installation settings through every resolution path."""
     return Resolution(reinstall=request.reinstall, fetch_options=request.fetch_options)
-
-
-def _satisfies(entry: LockedPackage | None, req: Requirement) -> bool:
-    # Native runtime libraries can have versions outside the Python version scheme.
-    return entry is not None and (
-        not req.specifier or req.specifier.contains(entry.version, prereleases=True)
-    )
 
 
 class NabResolver(BaseResolver):
@@ -39,7 +36,30 @@ class NabResolver(BaseResolver):
         request: ResolveRequest | None = None,
     ) -> None:
         super().__init__(compat_layer, request)
+        self.sources = ordered_sources(self.request.index_urls)
+        self._locked: dict[str, LockedPackage | None] = {}
         self._lock_wheels: dict[str, WheelInfo | None] = {}
+
+    def locked(self, name: str) -> LockedPackage | None:
+        """Read each lock entry once across the first choices and any retries."""
+        lock = self.compat_layer.lockfile
+        if lock is None:
+            return None
+
+        if name not in self._locked:
+            self._locked[name] = lock.get(name)
+        return self._locked[name]
+
+    def active_requirements(
+        self, declared: Iterable[str], extra: str
+    ) -> list[Requirement]:
+        """Apply the same markers to installed and locked dependencies on both paths."""
+        context = {**self.ctx, "extra": extra}
+        return [
+            req
+            for req in map(Requirement, declared)
+            if not req.marker or req.marker.evaluate(context)
+        ]
 
     def lock_wheel(self, name: str, entry: LockedPackage) -> WheelInfo | None:
         """Share the runtime wheel between the lock walk and any subsequent search."""
@@ -76,142 +96,186 @@ class NabResolver(BaseResolver):
             if not req.marker or req.marker.evaluate(self.ctx):
                 roots.append((text, req))
 
-        fixed = self._fixed_plan(roots)
-        if fixed is not None:
-            return fixed
-
-        # Defer index and search imports until the request needs more choices.
-        from ._catalogue import Catalogue
-
-        async with aclosing(Catalogue(self, roots)) as catalogue:
-            independent = await catalogue.independent_plan(roots)
-            if independent is not None:
-                return independent
-
-            # Keep the same listings and metadata if requirements overlap.
-            from ._search import resolve
-
-            return await resolve(catalogue, roots)
-
-    def _fixed_plan(self, roots: Roots) -> Resolution | None:
-        """Use a complete installed or runtime selection without starting a search."""
-        if self.constrained_reqs or any(req.extras or req.url for _, req in roots):
-            return None
-
-        for _, req in roots:
-            installed = self.installed_version(canonicalize_name(req.name))
-            if installed is None:
-                break
-            if not req.specifier.contains(installed, prereleases=True):
-                return None
-        else:
+        if not self.constrained_reqs and all(
+            not req.extras and req.url is None and self._installed(req)
+            for _, req in roots
+        ):
             return new_resolution(self.request)
 
-        lock = self.compat_layer.lockfile
-        if lock is None:
-            return None
-
-        sources = ordered_sources(self.request.index_urls)
-        if not sources or not isinstance(sources[0], LockFileSource):
-            return None
-
-        return self._lock_plan(lock, roots)
-
-    def _lock_plan(self, lock: LockFile, roots: Roots) -> Resolution | None:
-        requests: dict[str, tuple[str]] = {}
-        bounds: list[tuple[str, Requirement]] = []
-        for text, req in roots:
-            root = canonicalize_name(req.name)
-            requests[text] = (root,)
-            if req.specifier:
-                bounds.append((root, req))
-
-        # A lock walk needs only the graph helpers, even on first import.
-        from .._vendored.nab_resolver.result import (
-            IncompleteSelectionError,
-            dependency_origins,
-            walk_selected,
-        )
-
-        entries: dict[str, LockedPackage] = {}
-        children: dict[str, Collection[str]] = {}
-        names = chain.from_iterable(requests.values())
-        selected = walk_selected(
-            names, lock.get, lambda name, entry: self._children(name, entry, bounds)
-        )
-
+        plan = _Plan(self, roots)
         try:
-            for name, entry, dependencies in selected:
-                entries[name] = entry
-                children[name] = dependencies
-        except IncompleteSelectionError:
-            return None
+            if not self.constrained_reqs:
+                result = await plan.preferred()
+                if result is not None:
+                    return result
 
-        # A later parent can constrain a previously visited child. Check all
-        # bounds before inspecting the wheels of this proposed selection.
-        for name, req in bounds:
-            if not _satisfies(entries[name], req):
+            from ._search import resolve
+
+            return await resolve(plan.catalogue(), roots)
+        finally:
+            if plan.index is not None:
+                await plan.index.aclose()
+
+    def _installed(self, req: Requirement) -> bool:
+        current = self.installed_version(canonicalize_name(req.name))
+        return current is not None and req.specifier.contains(current, prereleases=True)
+
+
+class _Plan:
+    """Try the preferred source for each name, keeping any reads for backtracking."""
+
+    def __init__(self, resolver: NabResolver, roots: Roots) -> None:
+        self.resolver = resolver
+        self.roots = roots
+        self.lock_first = bool(
+            resolver.sources and isinstance(resolver.sources[0], LockFileSource)
+        )
+        self.index: Catalogue | None = None
+        self.pending: list[tuple[str, Requirement, LockedPackage | Lookup]] = []
+        self.seen: dict[str, LockedPackage | Lookup] = {}
+
+    def catalogue(self) -> Catalogue:
+        # A complete runtime plan needs neither the index nor the solver.
+        if self.index is None:
+            from ._catalogue import Catalogue
+
+            self.index = Catalogue(self.resolver, self.roots)
+        return self.index
+
+    def _enqueue(self, name: str, req: Requirement, *, from_lock: bool = False) -> bool:
+        # Native libraries can have non-Python versions and satisfy bare names.
+        entry = (
+            self.resolver.locked(name) if self.lock_first and req.url is None else None
+        )
+        if entry is not None and (
+            not req.specifier or req.specifier.contains(entry.version, prereleases=True)
+        ):
+            if req.extras or self.resolver.installed_version(name) is not None:
+                return False
+            if name in self.seen:
+                return self.seen[name] is entry
+
+            choice: LockedPackage | Lookup = entry
+        else:
+            # Repeated wheel choices and overrides of bare lock dependencies
+            # may need different files or extra version bounds.
+            if from_lock or name in self.seen:
+                return False
+
+            catalogue = self.catalogue()
+
+            # A later root can pin this name or supply its wheel directly.
+            # Combine repeated roots before starting any index requests.
+            if len(catalogue.roots) != len(self.roots):
+                return False
+            if req.url is None and len(catalogue.index_groups) != 1:
+                return False
+
+            lookup = catalogue.start_lookup(name, req.specifier, req.url)
+            if lookup is None:
+                return False
+
+            choice = lookup
+
+        self.seen[name] = choice
+        self.pending.append((name, req, choice))
+        return True
+
+    async def preferred(self) -> Resolution | None:
+        requests: dict[str, tuple[str]] = {}
+        for text, req in self.roots:
+            root = canonicalize_name(req.name)
+            if not self._enqueue(root, req):
                 return None
 
-        result = new_resolution(self.request)
-        for name, entry in entries.items():
-            if self.request.deps and not entry.requires:
-                wheel_children = self._wheel_children(name, entries)
-                if wheel_children is None:
+            requests[text] = (root,)
+
+        # Start each group of siblings together. Consume answers in request order.
+        result = new_resolution(self.resolver.request)
+        children: dict[str, list[str]] = {}
+        for name, req, choice in self.pending:
+            if isinstance(choice, LockedPackage):
+                try:
+                    requirements = self._locked_dependencies(name, choice)
+                except ValueError:
+                    # A later bound may eliminate this dependency. The search
+                    # validates the lock again if it actually needs the entry.
                     return None
 
-                children[name] = wheel_children
+                result.lockfile_packages.append(
+                    PackageMetadata(name=name, version=choice.version, source="pyodide")
+                )
+            else:
+                wheel = await self.catalogue().preferred_wheel(choice)
+                if wheel is None:
+                    if not await self._missing_root(name, req):
+                        return None
 
-            result.lockfile_packages.append(
-                PackageMetadata(name=name, version=entry.version, source="pyodide")
-            )
+                    result.failed.append(req)
+                    continue
+
+                result.wheels.append(wheel)
+                requirements = await self._wheel_dependencies(wheel, req.extras)
+
+            if requirements is None:
+                return None
+
+            children[name] = []
+            for dep in requirements:
+                child = canonicalize_name(dep.name)
+                if dep.url is not None or not self._enqueue(
+                    child, dep, from_lock=isinstance(choice, LockedPackage)
+                ):
+                    return None
+
+                children[name].append(child)
+
+        # Only the completed graph can attribute a shared child to every root.
+        from .._vendored.nab_resolver.result import dependency_origins
+
+        if result.failed:
+            requests = {
+                text: start for text, start in requests.items() if start[0] in children
+            }
 
         result.requested_by = dependency_origins(requests, children.__getitem__)
         return result
 
-    def _wheel_children(
-        self, name: str, entries: dict[str, LockedPackage]
-    ) -> list[str] | None:
-        """Restore omitted dependencies when the plan already satisfies them."""
-        wheel = self.lock_wheel(name, entries[name])
+    async def _missing_root(self, name: str, req: Requirement) -> bool:
+        catalogue = self.catalogue()
+        return (
+            self.resolver.request.keep_going
+            and name in catalogue.roots
+            and not await catalogue.can_supply(name, req)
+        )
+
+    async def _wheel_dependencies(
+        self, wheel: WheelInfo, extras: set[str]
+    ) -> list[Requirement] | None:
+        if not self.resolver.request.deps:
+            return []
+
+        catalogue = self.catalogue()
+        try:
+            required = await catalogue.read_wheel(wheel, extras)
+        except UnknownExtra:
+            return None
+
+        return required if catalogue.supports_python(wheel.requires_python) else None
+
+    def _locked_dependencies(
+        self, name: str, entry: LockedPackage
+    ) -> list[Requirement] | None:
+        if not self.resolver.request.deps:
+            return []
+
+        if entry.requires:
+            return self.resolver.active_requirements(entry.requires, "")
+
+        wheel = self.resolver.lock_wheel(name, entry)
         if wheel is None or not wheel.platform_independent:
             return []
         if not wheel.has_metadata or wheel.downloaded:
             return None
 
-        children: list[str] = []
-        for req in wheel.requires(set(), environment=self.request.environment):
-            child = canonicalize_name(req.name)
-            if req.url or req.extras or not _satisfies(entries.get(child), req):
-                return None
-
-            children.append(child)
-
-        return children
-
-    def _children(
-        self, name: str, entry: LockedPackage, bounds: list[tuple[str, Requirement]]
-    ) -> list[str] | None:
-        if self.installed_version(name) is not None:
-            return None
-        if not self.request.deps:
-            return []
-
-        children: list[str] = []
-        for dep in entry.requires:
-            try:
-                child = canonicalize_name(dep, validate=True)
-            except InvalidName:
-                req = Requirement(dep)
-                if req.marker and not req.marker.evaluate({**self.ctx, "extra": ""}):
-                    continue
-                if req.url or req.extras:
-                    return None
-
-                child = canonicalize_name(req.name)
-                if req.specifier:
-                    bounds.append((child, req))
-
-            children.append(child)
-
-        return children
+        return wheel.requires(set(), environment=self.resolver.request.environment)

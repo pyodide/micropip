@@ -356,3 +356,67 @@ async def test_fixed_lock_defers_when_a_child_needs_search(
     assert [wheel.url for wheel in plan.wheels] == [newer.url]
     assert [p.name for p in plan.lockfile_packages] == ["app"]
     assert plan.requested_by["child"] == roots
+
+
+async def test_mixed_plan_tracks_shared_native_dependencies(nab_client, fake_index):
+    native = LockedPackage("libssl", "1.1.1w")
+    lock = DictLockFile(
+        {"ssl": LockedPackage("ssl", "1", ["libssl"]), "libssl": native}
+    )
+    nab_client.compat_layer.lockfile = lock
+    fake_index.add_pkg_version("ssl", "2")
+    client = fake_index.add_pkg_version("client", requirements=["ssl>=1"])
+
+    plan = await nab_client.resolve(
+        ["client", "SSL"], index_urls=["PYODIDE", fake_index.url]
+    )
+
+    assert [wheel.url for wheel in plan.wheels] == [client.url]
+    assert {p.name: p.version for p in plan.lockfile_packages} == {
+        "ssl": "1",
+        "libssl": "1.1.1w",
+    }
+    assert plan.requested_by == {
+        "client": ["client"],
+        "ssl": ["client", "SSL"],
+        "libssl": ["client", "SSL"],
+    }
+    assert len(nab_client.compat_layer.urls) == 2
+
+
+async def test_mixed_plan_reconsiders_an_earlier_lock(nab_client, fake_index):
+    nab_client.compat_layer.lockfile = DictLockFile(
+        {"shared": LockedPackage("shared", "1")}
+    )
+    client = fake_index.add_pkg_version("client", requirements=["shared>=2"])
+    shared = fake_index.add_pkg_version("shared", "2")
+
+    plan = await nab_client.resolve(
+        ["shared", "client"], index_urls=["PYODIDE", fake_index.url]
+    )
+
+    assert {wheel.url for wheel in plan.wheels} == {client.url, shared.url}
+    assert not plan.lockfile_packages
+    assert plan.requested_by["shared"] == ["shared", "client"]
+    assert nab_client.compat_layer.urls.count(client.url + ".metadata") == 1
+
+
+async def test_invalid_lock_wheel_only_matters_for_a_selected_dependency(
+    nab_client, fake_index
+):
+    stale = WheelInfo.from_url("https://example.test/client-0-py3-none-any.whl")
+    nab_client.compat_layer.lockfile = WheelLock(stale)
+    nab_client.index_urls = ["PYODIDE", fake_index.url]
+    fake_index.add_pkg_version("reader", "2", requirements=["client"])
+    fallback = fake_index.add_pkg_version("reader", "1")
+    fake_index.add_pkg_version("viewer", requirements=["adapter"])
+    fake_index.add_pkg_version("adapter", requirements=["reader<2"])
+
+    # The adapter rules out reader 2 and its dependency on the stale wheel.
+    plan = await nab_client.resolve(["reader", "viewer"])
+
+    assert [w.url for w in plan.wheels if w.name == "reader"] == [fallback.url]
+    assert "client" not in plan.requested_by
+
+    with pytest.raises(ValueError, match="client-0"):
+        await nab_client.resolve("client")

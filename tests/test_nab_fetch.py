@@ -442,3 +442,23 @@ async def test_required_replacements_download_in_parallel(
     assert {wheel.url for wheel in plan.wheels} == layer.started
     assert not plan.lockfile_packages
     assert plan.reinstall is installed
+
+
+@pytest.mark.parametrize("direct", [True, False])
+async def test_repeated_root_only_fetches_the_requested_file(
+    nab_client, fake_index, direct
+):
+    requested = fake_index.add_pkg_version("internal-lib", "1")
+    fake_index.add_pkg_version("internal-lib", "2")
+    restriction = requested.url if direct else "internal-lib==1"
+
+    plan = await nab_client.resolve(["Internal_Lib", restriction])
+
+    assert [wheel.url for wheel in plan.wheels] == [requested.url]
+    if direct:
+        assert nab_client.compat_layer.urls == [requested.url]
+    else:
+        assert nab_client.compat_layer.urls == [
+            f"{fake_index.url}/internal-lib/",
+            requested.url + ".metadata",
+        ]

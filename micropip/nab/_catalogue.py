@@ -22,13 +22,11 @@ from .._vendored.packaging.src.packaging.specifiers import (
 )
 from .._vendored.packaging.src.packaging.utils import canonicalize_name
 from .._vendored.packaging.src.packaging.version import InvalidVersion, Version
-from ..metadata import UnknownExtra
 from ..package_index import ProjectInfo, ProjectPage
 from ..package_manager import InstalledPackages
-from ..resolution import Resolution
-from ..sources import LockFileSource, Source, ordered_sources
+from ..sources import LockFileSource, Source
 from ..wheelinfo import WheelInfo
-from ._resolver import NabResolver, Roots, new_resolution
+from ._resolver import NabResolver, Roots
 
 if TYPE_CHECKING:
     from .._vendored.packaging.src.packaging.ranges import VersionRange
@@ -161,8 +159,8 @@ class Catalogue:
         self._misses: Counter[str] = Counter()
         self._new_misses: list[Package] = []
         self._waiting: dict[str, tuple[Index, Bounds]] = {}
-        self.sources = ordered_sources(self.request.index_urls)
-        self._index_groups = [
+        self.sources = resolver.sources
+        self.index_groups = [
             (position, group)
             for position, group in enumerate(self.sources)
             if not isinstance(group, LockFileSource)
@@ -226,15 +224,7 @@ class Catalogue:
 
         return None
 
-    def _independent_lookup(self, name: str, req: Requirement) -> Lookup | None:
-        if req.url is None and (
-            len(self._index_groups) != 1 or self.lock_satisfies(name, req.specifier)
-        ):
-            return None
-
-        return self.start_lookup(name, req.specifier, req.url)
-
-    async def _preferred_wheel(self, lookup: Lookup) -> WheelInfo | None:
+    async def preferred_wheel(self, lookup: Lookup) -> WheelInfo | None:
         if isinstance(lookup, WheelInfo):
             return lookup
 
@@ -255,74 +245,12 @@ class Catalogue:
 
         return wheel
 
-    async def independent_plan(self, roots: Roots) -> Resolution | None:
-        """Follow disjoint dependencies before loading the solver."""
-        if len(self.roots) != len(roots) or self.resolver.constrained_reqs:
-            return None
-
-        pending: list[tuple[str, Requirement, Lookup]] = []
-        for text, req in roots:
-            lookup = self._independent_lookup(canonicalize_name(req.name), req)
-            if lookup is None:
-                return None
-
-            pending.append((text, req, lookup))
-
-        # Append new dependencies to the queue. Repeated names need the
-        # solver to combine bounds and trace all requests for that package.
-        names = self.roots.copy()
-        result = new_resolution(self.request)
-        for text, requirement, lookup in pending:
-            wheel = await self._preferred_wheel(lookup)
-            if wheel is None:
-                # A missing root can be reported directly. A missing dependency
-                # may still have a solution with another version of its parent.
-                name = canonicalize_name(requirement.name)
-                if (
-                    not self.request.keep_going
-                    or name not in self.roots
-                    or await self._can_supply(name, requirement)
-                ):
-                    return None
-
-                result.failed.append(requirement)
-                continue
-
-            result.wheels.append(wheel)
-            result.requested_by[wheel.name] = [text]
-            if not self.request.deps:
-                continue
-
-            try:
-                requirements = await self.read_wheel(wheel, requirement.extras)
-            except UnknownExtra:
-                # An older version may still provide the requested extra.
-                return None
-
-            if not self.supports_python(wheel.requires_python):
-                return None
-
-            for req in requirements:
-                name = canonicalize_name(req.name)
-                if name in names or req.url is not None:
-                    return None
-
-                child = self._independent_lookup(name, req)
-                if child is None:
-                    return None
-
-                names.add(name)
-                pending.append((text, req, child))
-
-        return result
-
     def lock_entry(self, name: str) -> tuple[Version, LockedPackage] | None:
         """Keep the original lock version alongside its solver representation."""
         if name in self._locked:
             return self._locked[name]
 
-        lock = self.resolver.compat_layer.lockfile
-        entry = lock.get(name) if lock is not None else None
+        entry = self.resolver.locked(name)
         if entry is None:
             self._locked[name] = None
             return None
@@ -365,7 +293,7 @@ class Catalogue:
     def unlisted(self, name: str) -> bool:
         """Exclude a name only when every index group has missed it."""
         return (
-            self._misses.get(name) == len(self._index_groups)
+            self._misses.get(name) == len(self.index_groups)
             and self.lock_entry(name) is None
             and self.resolver.installed_version(name) is None
         )
@@ -392,12 +320,12 @@ class Catalogue:
         unavailable = set()
         for text, req in roots:
             name = canonicalize_name(req.name)
-            if name not in direct and not await self._can_supply(name, req):
+            if name not in direct and not await self.can_supply(name, req):
                 unavailable.add(text)
 
         return unavailable
 
-    async def _can_supply(self, name: str, req: Requirement) -> bool:
+    async def can_supply(self, name: str, req: Requirement) -> bool:
         installed = self.resolver.installed_version(name)
         if installed is not None:
             if req.specifier.contains(installed, prereleases=True):
@@ -410,7 +338,7 @@ class Catalogue:
 
         # Check each root's own bound. A failed search may have combined
         # several bounds, or stopped before reaching another source.
-        for position, _ in self._index_groups:
+        for position, _ in self.index_groups:
             page = self._pages.get((name, position))
             if page is None:
                 return True
@@ -471,7 +399,7 @@ class Catalogue:
             # A parent may still narrow the range. Start a full wheel only if
             # there is no other compatible file, release or runtime package.
             sole_source = (
-                len(self._index_groups) == 1
+                len(self.index_groups) == 1
                 and len(files) == 1
                 and not self.lock_satisfies(index.name, allowed)
                 and self.needs_lookup(index.name, allowed)
@@ -569,13 +497,7 @@ class Catalogue:
         else:
             declared = file.requires
 
-        context = {**self.resolver.ctx, "extra": package.extra}
-        requirements = [Requirement(text) for text in declared]
-        active = [
-            req
-            for req in requirements
-            if not req.marker or req.marker.evaluate(context)
-        ]
+        active = self.resolver.active_requirements(declared, package.extra)
 
         if isinstance(file, LockedPackage):
             if package.extra:
