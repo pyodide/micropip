@@ -39,6 +39,17 @@ def test_Metadata_requires(metadata_path, extras, expected):
     assert reqs_set == set(expected)
 
 
+def test_Metadata_equivalent_extras():
+    from micropip.metadata import Metadata
+
+    # Requests 2.31.0 declares the extra as use_chardet_on_py3.
+    metadata = Metadata(
+        (TEST_METADATA_DIR / "requests-2.31.0-py3-none-any.whl.metadata").read_bytes()
+    )
+    reqs = metadata.requires(("use-chardet-on-py3", "Use.Chardet_-On.Py3"))
+    assert [r.name for r in reqs].count("chardet") == 1
+
+
 def test_Metadata_extra_invalid():
     from micropip.metadata import Metadata
 
