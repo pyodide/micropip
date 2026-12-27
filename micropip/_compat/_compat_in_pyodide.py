@@ -87,13 +87,18 @@ class PyodideLockFile(LockFile):
     def _locked_package(name: str, package: dict[str, Any]) -> LockedPackage:
         requires = list(package.get("depends", []))
 
+        filename = package.get("file_name", "")
+        if "/" in filename:
+            # freeze() expands relative filenames into absolute URLs.
+            filename = unquote(urlparse(filename).path.rsplit("/", 1)[-1])
+
         # Pyodide can supply a dependency without listing it under this package.
         missing = _wheel_data(
             "pyodide-dependencies.json",
-            package.get("file_name", ""),
+            filename,
             package.get("sha256", ""),
         )
-        if missing:
+        if missing is not None:
             requires.extend(missing)
 
         return LockedPackage(
@@ -131,7 +136,18 @@ class PyodideLockFile(LockFile):
             if cdn:
                 wheel.fallback_url = urljoin(cdn, wheel.filename)
 
-        if wheel.platform_independent and not package.get("depends"):
+        # A self-hosted runtime can provide metadata for its own patched wheels.
+        tools = package.get("tool")
+        record = tools.get("micropip") if isinstance(tools, dict) else None
+        if (
+            isinstance(record, dict)
+            and isinstance(record.get("metadata"), str)
+            and bool(wheel.sha256)
+            and record.get("sha256") == wheel.sha256
+            and record.get("file_name") == wheel.filename
+        ):
+            wheel.set_pep658_metadata(record["metadata"].encode())
+        elif wheel.platform_independent and not package.get("depends"):
             headers = _wheel_data(
                 "pyodide-metadata.json", wheel.filename, package["sha256"]
             )

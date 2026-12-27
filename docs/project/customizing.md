@@ -216,6 +216,20 @@ from micropip.resolver import Resolver
 legacy = micropip.Client(resolver=Resolver)
 ```
 
+### Supplying wheel metadata in a custom Pyodide lock
+
+If you build your own Pyodide distribution, you can include wheel metadata
+in each package's `tool.micropip` table. This lets micropip check extras
+and dependency bounds without fetching the wheel before installation.
+The runtime still loads the package.
+
+Build the table from the same verified wheel you serve. Set `file_name`
+to its filename, `sha256` to its full hex digest and `metadata` to its
+UTF-8 `METADATA` text. To reduce the size, keep only the `Requires-Dist`,
+`Provides-Extra` and `Requires-Python` headers, including any continuation
+lines. Micropip ignores the table if the filename or digest differs from
+the lock entry. The lock itself must come from a trusted source.
+
 ## Replacing the resolver or the installer
 
 Pass `resolver` or `installer` to {any}`micropip.Client`. To change how

@@ -210,8 +210,56 @@ def test_runtime_dependencies_missing_from_lock(selenium_standalone_micropip):
         assert plan.requested_by["click"] == ["nltk"]
         assert "micropip._vendored.nab_resolver.resolver" not in sys.modules
 
+        # A frozen lock can refer to the same verified wheel by absolute URL.
         package = layer.lockfile.packages["anyio"]
+        original = layer.lockfile.get("anyio")
+        package["file_name"] = "https://example.test/wheels/" + package["file_name"]
+
+        assert layer.lockfile.get("anyio") == original
+
         package["file_name"] = "other.whl"
         assert layer.lockfile.get("anyio").requires == package["depends"]
 
     run(selenium_standalone_micropip)
+
+
+def test_runtime_metadata_for_locked_extra(selenium_standalone_micropip, fake_index):
+    fake_index.add_pkg_version("helper", "1")
+
+    @run_in_pyodide()
+    async def run(selenium, index):
+        import micropip
+        from micropip.compat import PyodideCompatibilityLayer
+
+        reads = []
+
+        class RecordingLayer(PyodideCompatibilityLayer):
+            async def fetch(self, url, options):
+                reads.append(url)
+                return await super().fetch(url, options)
+
+        layer = RecordingLayer()
+        lock = layer.lockfile
+        package = lock.packages["pydantic"]
+        record = {
+            "file_name": package["file_name"],
+            "sha256": package["sha256"],
+            "metadata": "Provides-Extra: custom\nRequires-Dist: helper; extra == 'custom'",
+        }
+        package["tool"] = {"micropip": record}
+        client = micropip.Client(compat=layer)
+
+        plan = await client.resolve("pydantic[custom]", index_urls=["PYODIDE", index])
+
+        assert [w.name for w in plan.wheels] == ["helper"]
+        assert "pydantic" in {p.name for p in plan.lockfile_packages}
+        assert reads == [f"{index}/helper/", plan.wheels[0].metadata_url]
+
+        record["sha256"] = "0" * 64
+        assert not lock.get_wheel("pydantic").has_metadata
+
+        record["sha256"] = package["sha256"]
+        record["file_name"] = "other.whl"
+        assert not lock.get_wheel("pydantic").has_metadata
+
+    run(selenium_standalone_micropip, fake_index.url)
