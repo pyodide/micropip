@@ -61,6 +61,11 @@ exclude = [
   "!micropip/_vendored/nab/nab-resolver/src/nab_resolver/**",
   "micropip/_vendored/nab/nab-resolver/src/nab_resolver/testing.py",
   "micropip/_vendored/nab/nab-resolver/src/nab_resolver/_search/README.md",
+  # Leave out unused tools. Keep pylock for clients reading lock files.
+  "micropip/_vendored/packaging/src/packaging/dependency_groups.py",
+  "micropip/_vendored/packaging/src/packaging/direct_url.py",
+  "micropip/_vendored/packaging/src/packaging/licenses/**",
+  "micropip/_vendored/packaging/src/packaging/metadata.py",
   "micropip/_vendored/packaging/.git",
   "micropip/_vendored/packaging/.github/**",
   "micropip/_vendored/packaging/.gitignore",
