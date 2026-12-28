@@ -202,6 +202,15 @@ and `installer(compat_layer)`. To pass settings to a subclass, use
 client = micropip.Client(resolver=functools.partial(MyResolver, setting="..."))
 ```
 
+When setting a factory on a `Client` subclass, wrap functions and partials in
+`staticmethod` so they do not receive the client as an extra argument.
+This applies to `functools.partial` starting with Python 3.14.
+
+```python
+class MyClient(micropip.Client):
+    resolver = staticmethod(functools.partial(MyResolver, setting="..."))
+```
+
 A different resolver only needs the same contract: the factory is called
 with `(compat_layer, request)`, where `request` is a
 {any}`micropip.resolution.ResolveRequest`, and its `async resolve()` returns a
