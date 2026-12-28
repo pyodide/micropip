@@ -19,15 +19,6 @@ def safe_name(name):
     return re.sub("[^A-Za-z0-9.]+", "-", name)
 
 
-def safe_extra(extra):
-    """Convert an arbitrary string to a standard 'extra' name
-
-    Any runs of non-alphanumeric characters are replaced with a single '_',
-    and the result is always lowercased.
-    """
-    return re.sub("[^A-Za-z0-9.-]+", "_", extra).lower()
-
-
 # Vendored from pip
 class UnsupportedWheel(Exception):
     """Unsupported wheel."""
@@ -113,7 +104,9 @@ class Metadata:
 
         deps[None] = frozenset(reqs_for_extra(None))
         for extra in extras:
-            deps[safe_extra(extra)] = frozenset(reqs_for_extra(extra)) - deps[None]
+            deps[canonicalize_name(extra)] = (
+                frozenset(reqs_for_extra(extra)) - deps[None]
+            )
 
         return deps
 
@@ -122,9 +115,15 @@ class Metadata:
         deps: list[Requirement] = []
 
         deps.extend(self.deps.get(None, ()))
+        # PEP 685 treats spellings such as opt-feature and opt_feature as one extra.
+        seen: set[str] = set()
         for ext in extras:
+            name = canonicalize_name(ext)
+            if name in seen:
+                continue
+            seen.add(name)
             try:
-                deps.extend(self.deps[safe_extra(ext)])
+                deps.extend(self.deps[name])
             except KeyError:
                 raise KeyError(f"Unknown extra {ext!r}") from None
         return deps

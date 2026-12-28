@@ -147,6 +147,21 @@ def test_package_with_extra(selenium_standalone_micropip, fake_index):
     run(selenium_standalone_micropip, fake_index.url)
 
 
+@pytest.mark.parametrize("pep658", [True, False])
+def test_extra_name_normalization(selenium_standalone_micropip, fake_index, pep658):
+    fake_index.add_pkg_version("dep")
+    fake_index.add_pkg_version("pkg", extras={"opt-feature": ["dep"]}, pep658=pep658)
+
+    @run_in_pyodide
+    async def run(selenium, index_url):
+        import micropip
+
+        await micropip.install("pkg[opt_feature]", index_urls=[index_url])
+        assert "dep" in micropip.list()
+
+    run(selenium_standalone_micropip, fake_index.url)
+
+
 def test_package_with_extra_all(selenium_standalone_micropip, fake_index):
     for dep in ("depa", "depb", "depc", "depd"):
         fake_index.add_pkg_version(dep)
