@@ -107,7 +107,8 @@ class ProjectPage:
 
         https://peps.python.org/pep-0503
         """
-        project_detail: dict[str, Any] = from_project_details_html(data, name)  # type: ignore[assignment]
+        # pyrefly: ignore[bad-assignment]
+        project_detail: dict[str, Any] = from_project_details_html(data, name)
         return cls.from_simple_json_api(project_detail, base_url)
 
     @classmethod

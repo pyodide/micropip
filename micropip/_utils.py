@@ -25,7 +25,7 @@ def get_dist_info(dist: Distribution) -> Path:
     """
     Get the .dist-info directory of a distribution.
     """
-    return dist._path  # type: ignore[attr-defined]
+    return dist._path  # pyrefly: ignore[missing-attribute]
 
 
 def get_root(dist: Distribution) -> Path:

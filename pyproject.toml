@@ -86,16 +86,17 @@ known-first-party = [
   "micropip"
 ]
 
-[tool.mypy]
-exclude = ["micropip/_vendored/"]
-python_version = "3.13"
-show_error_codes = true
-warn_unreachable = true
-ignore_missing_imports = true
+[tool.pyrefly]
+python-version = "3.13"
+project-includes = ["micropip", "tests", "docs"]
+project-excludes = ["micropip/_vendored", "tests/test_data"]
 
-[[tool.mypy.overrides]]
-module = "micropip._vendored.*"
-warn_unreachable = false
+preset = "legacy"
+ignore-missing-imports = ["*"]
+
+[tool.pyrefly.errors]
+unreachable = "error"
+unreachable-match-case = "error"
 
 [tool.pytest.ini_options]
 addopts = "--ignore=micropip/_vendored --ignore=micropip/_compat --doctest-modules"
