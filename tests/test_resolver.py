@@ -852,3 +852,38 @@ async def test_request_installed_snapshot(host_compat_layer, fake_index):
     )
     resolution = await resolver.resolve()
     assert [(w.name, str(w.version)) for w in resolution.wheels] == [("dep", "2.0.0")]
+
+
+@pytest.mark.asyncio
+async def test_cancel_pending_fetches_on_failure(fake_index):
+    import asyncio
+
+    from host_compat import HostCompatibilityLayer
+
+    from micropip.resolver import Resolver
+
+    fake_index.add_pkg_version("app", requirements=["slow", "missing"])
+    started = asyncio.Event()
+    cancelled = False
+
+    class SlowCompat(HostCompatibilityLayer):
+        async def fetch(self, url, options):
+            nonlocal cancelled
+            if "/slow/" in url:
+                started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
+            if "/missing/" in url:
+                await started.wait()
+            return await super().fetch(url, options)
+
+    resolver = Resolver(
+        SlowCompat(), ResolveRequest(requirements=["app"], index_urls=[fake_index.url])
+    )
+    with pytest.raises(ValueError, match="missing"):
+        await resolver.resolve()
+
+    assert cancelled
