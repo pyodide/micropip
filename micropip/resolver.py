@@ -2,10 +2,11 @@ import asyncio
 import importlib.metadata
 import logging
 import warnings
-from collections.abc import Iterable
+from collections.abc import Coroutine, Iterable
 from contextvars import ContextVar
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError
+from typing import Any
 from urllib.parse import urlparse
 
 from . import package_index
@@ -40,6 +41,21 @@ def _looks_like_vcs_url(req: str) -> bool:
 
 def _is_lockfile_entry(entry: "str | Source") -> bool:
     return entry == package_index.PYODIDE or isinstance(entry, LockFileSource)
+
+
+async def _gather_or_cancel(coros: Iterable[Coroutine[Any, Any, None]]) -> None:
+    """Run ``coros`` concurrently, cancelling remaining tasks if any fails."""
+    tasks = [asyncio.create_task(coro) for coro in coros]
+    if not tasks:
+        return
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 # The top-level requirement (as passed to resolve()) that the requirement
@@ -123,7 +139,7 @@ class Resolver:
             _current_root.set(requirement)
             await self.add_requirement(requirement)
 
-        await asyncio.gather(*(resolve_root(r) for r in self.request.requirements))
+        await _gather_or_cancel(resolve_root(r) for r in self.request.requirements)
 
         names = {canonicalize_name(w.name) for w in self.wheels} | {
             canonicalize_name(p.name) for p in self.pyodide_packages
@@ -163,7 +179,7 @@ class Resolver:
             _current_parent.set(parent)
             await self.add_requirement(requirement)
 
-        await asyncio.gather(*(add_dependency(r) for r in requirements))
+        await _gather_or_cancel(add_dependency(r) for r in requirements)
 
     async def add_requirement(self, req: str | Requirement) -> None:
         if isinstance(req, Requirement):
