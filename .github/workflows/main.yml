@@ -35,12 +35,12 @@ jobs:
         with:
           python-version: 3.13
 
-      - uses: pyodide/pyodide-actions/download-pyodide@754454c397921a0a74d301d5f0816276919bc914 # main
+      - uses: pyodide/pyodide-actions/download-pyodide@47859b03ff93430b564b5577a062f5276682ff17 # main
         with:
           version: ${{ matrix.pyodide-version }}
           to: dist
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         if: matrix.test-config.runtime == 'node'
         with:
           node-version: ${{ matrix.test-config.runtime-version }}
@@ -74,7 +74,7 @@ jobs:
             --runner=${{ matrix.test-config.runner }} \
             --rt ${{ matrix.test-config.runtime }}
 
-      - uses: codecov/codecov-action@v7.1.1
+      - uses: codecov/codecov-action@v7.2.0
         if: ${{ github.event.repo.name == 'pyodide/micropip' || github.event_name == 'pull_request' }}
         with:
           fail_ci_if_error: false

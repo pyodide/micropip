@@ -7,10 +7,10 @@ workflows:
         - 'actions/checkout@v7.0.1'
     '.github/workflows/main.yml':
         - 'actions/checkout@v7.0.1'
-        - 'actions/setup-node@v7.1.0'
+        - 'actions/setup-node@v7.2.0'
         - 'actions/setup-python@v7.1.0'
-        - 'codecov/codecov-action@v7.1.1'
-        - 'pyodide/pyodide-actions@754454c397921a0a74d301d5f0816276919bc914'
+        - 'codecov/codecov-action@v7.2.0'
+        - 'pyodide/pyodide-actions@47859b03ff93430b564b5577a062f5276682ff17'
     '.github/workflows/release.yml':
         - 'actions/attest-build-provenance@v4.2.2'
         - 'actions/checkout@v7.0.1'
@@ -21,7 +21,7 @@ workflows:
     '.github/workflows/remote_package_index_test.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
-        - 'pyodide/pyodide-actions@754454c397921a0a74d301d5f0816276919bc914'
+        - 'pyodide/pyodide-actions@47859b03ff93430b564b5577a062f5276682ff17'
 dependencies:
     'actions/attest-build-provenance@v4.2.2':
         ref: 'v4.2.2'
@@ -55,9 +55,9 @@ dependencies:
         commit: 'sha1-ed597411d8f924073f98dfc5c65a23a2325f34cd'
         owner_id: 44036562
         repo_id: 205262760
-    'actions/setup-node@v7.1.0':
-        ref: 'v7.1.0'
-        commit: 'sha1-949feb2413d6458794dcd2491c4babbbce0c15c1'
+    'actions/setup-node@v7.2.0':
+        ref: 'v7.2.0'
+        commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
         owner_id: 44036562
         repo_id: 189476904
     'actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405':
@@ -75,16 +75,16 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'codecov/codecov-action@v7.1.1':
-        ref: 'v7.1.1'
-        commit: 'sha1-303a32d7a59b442fa8d48b6a1cc6825c09c847a5'
+    'codecov/codecov-action@v7.2.0':
+        ref: 'v7.2.0'
+        commit: 'sha1-84b928902c8a96b3233d9019a0c1384c2a593d32'
         owner_id: 8226205
         repo_id: 200299178
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-    'pyodide/pyodide-actions@754454c397921a0a74d301d5f0816276919bc914':
+    'pyodide/pyodide-actions@47859b03ff93430b564b5577a062f5276682ff17':
         ref: 'main'
-        commit: 'sha1-754454c397921a0a74d301d5f0816276919bc914'
+        commit: 'sha1-47859b03ff93430b564b5577a062f5276682ff17'
         owner_id: 77002075
         repo_id: 570825036
         uses:
