@@ -854,36 +854,43 @@ async def test_request_installed_snapshot(host_compat_layer, fake_index):
     assert [(w.name, str(w.version)) for w in resolution.wheels] == [("dep", "2.0.0")]
 
 
-@pytest.mark.asyncio
-async def test_cancel_pending_fetches_on_failure(fake_index):
-    import asyncio
-
-    from host_compat import HostCompatibilityLayer
-
-    from micropip.resolver import Resolver
-
+def test_cancel_pending_fetches_on_failure(selenium_standalone_micropip, fake_index):
     fake_index.add_pkg_version("app", requirements=["slow", "missing"])
-    started = asyncio.Event()
-    cancelled = False
 
-    class SlowCompat(HostCompatibilityLayer):
-        async def fetch(self, url, options):
-            nonlocal cancelled
-            if "/slow/" in url:
-                started.set()
-                try:
-                    await asyncio.Future()
-                except asyncio.CancelledError:
-                    cancelled = True
-                    raise
-            if "/missing/" in url:
-                await started.wait()
-            return await super().fetch(url, options)
+    @run_in_pyodide
+    async def run(selenium, index_url):
+        import asyncio
 
-    resolver = Resolver(
-        SlowCompat(), ResolveRequest(requirements=["app"], index_urls=[fake_index.url])
-    )
-    with pytest.raises(ValueError, match="missing"):
-        await resolver.resolve()
+        import pytest
 
-    assert cancelled
+        from micropip.compat import PyodideCompatibilityLayer
+        from micropip.resolution import ResolveRequest
+        from micropip.resolver import Resolver
+
+        started = asyncio.Event()
+        cancelled = False
+
+        class SlowCompat(PyodideCompatibilityLayer):
+            async def fetch(self, url, options):
+                nonlocal cancelled
+                if "/slow/" in url:
+                    started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        cancelled = True
+                        raise
+                if "/missing/" in url:
+                    await started.wait()
+                return await super().fetch(url, options)
+
+        resolver = Resolver(
+            SlowCompat(),
+            ResolveRequest(requirements=["app"], index_urls=[index_url]),
+        )
+        with pytest.raises(ValueError, match="missing"):
+            await resolver.resolve()
+
+        assert cancelled
+
+    run(selenium_standalone_micropip, fake_index.url)
