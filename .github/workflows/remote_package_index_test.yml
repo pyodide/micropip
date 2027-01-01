@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: 3.14
 
-      - uses: pyodide/pyodide-actions/download-pyodide@754454c397921a0a74d301d5f0816276919bc914 # main
+      - uses: pyodide/pyodide-actions/download-pyodide@47859b03ff93430b564b5577a062f5276682ff17 # main
         with:
           version: ${{ matrix.pyodide-version }}
           to: dist
