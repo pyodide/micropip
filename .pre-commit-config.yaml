@@ -28,12 +28,11 @@ repos:
       - id: ruff
         args: [--fix]
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: "v2.4.0"
+  - repo: https://github.com/pyrefly-org/pyrefly-pre-commit
+    rev: "1.5.3"
     hooks:
-      - id: mypy
-        args: []
-        additional_dependencies: &mypy-deps
+      - id: pyrefly-check
+        additional_dependencies:
           - pytest
 
   - repo: https://github.com/codespell-project/codespell

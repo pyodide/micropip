@@ -86,10 +86,10 @@ class Resolver:
 
         # Environment markers to evaluate requirements with. A copy, since
         # evaluating markers with extras updates it.
-        self.ctx: dict[str, str] = dict(
+        self.ctx: dict[str, str] = dict(  # pyrefly: ignore[bad-assignment]
             request.environment
             if request.environment is not None
-            else default_environment()  # type: ignore[arg-type]
+            else default_environment()
         )
 
         # State, filled while resolving
@@ -336,9 +336,6 @@ class Resolver:
 
             def eval_marker(e: dict[str, str]) -> bool:
                 self.ctx.update(e)
-                # need the assertion here to make mypy happy:
-                # https://github.com/python/mypy/issues/4805
-                assert req.marker is not None
                 return req.marker.evaluate(self.ctx)
 
             self.ctx.update({"extra": ""})

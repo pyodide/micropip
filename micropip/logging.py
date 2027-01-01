@@ -90,7 +90,7 @@ def _set_formatter_once() -> None:
 class LoggerWrapper:
 
     # need a default value because of __getattr__/__setattr__
-    logger: logging.Logger = None  # type: ignore[assignment]
+    logger: logging.Logger = None  # pyrefly: ignore[bad-assignment]
 
     def __init__(self, logger: logging.Logger):
         # Bypassing __setattr__ by setting attributes directly in __dict__

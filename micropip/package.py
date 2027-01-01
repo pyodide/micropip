@@ -66,7 +66,7 @@ class PackageDict(UserDict[str, PackageMetadata]):
         normalized_key = canonicalize_name(key)
         return super().__setitem__(normalized_key, val)
 
-    def __contains__(self, key: str) -> bool:  # type: ignore[override]
+    def __contains__(self, key: str) -> bool:  # pyrefly: ignore[bad-override]
         normalized_key = canonicalize_name(key)
         return super().__contains__(normalized_key)
 

@@ -700,7 +700,8 @@ class InstalledPackages(Mapping[str, str]):
         self._versions: dict[str, str | None] = {}
         self._all: dict[str, str] | None = None
 
-    def get(self, name: str, default: str | None = None) -> str | None:  # type: ignore[override]
+    # pyrefly: ignore[bad-override]
+    def get(self, name: str, default: str | None = None) -> str | None:
         if self._all is not None:
             return self._all.get(name, default)
         if name not in self._versions:

@@ -20,7 +20,7 @@ from .compatibility_layer import (
 try:
     import pyodide_js
     from pyodide_js import loadedPackages, loadPackage, lockfileBaseUrl
-    from pyodide_js._api import (  # type: ignore[import]
+    from pyodide_js._api import (
         install,
         loadBinaryFile,
     )
