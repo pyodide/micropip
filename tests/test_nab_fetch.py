@@ -75,7 +75,7 @@ async def test_fallback_and_fetch_options(fake_index):
 async def test_corrupt_sidecar_does_not_fall_back(fake_index):
     wheel = fake_index.add_pkg_version("app")
     layer = RecordingLayer(damage=True)
-    client = Client(resolver=NabResolver, compat=layer)
+    client = Client(compat=layer)
 
     with pytest.raises(RuntimeError, match="Invalid checksum"):
         await client.resolve("app", index_urls=[fake_index.url], keep_going=True)
@@ -98,7 +98,7 @@ async def test_missing_sidecar_still_checks_the_selected_wheel(fake_index, requi
 
             return await super().fetch(url, options)
 
-    client = Client(resolver=NabResolver, compat=BrokenMirror())
+    client = Client(compat=BrokenMirror())
 
     with pytest.raises(RuntimeError, match="Invalid checksum"):
         await client.resolve(requirement, index_urls=[fake_index.url], keep_going=True)
@@ -112,7 +112,7 @@ async def test_unselected_sidecar_error_does_not_reject_an_earlier_pin(
     required = fake_index.add_pkg_version("library", "1", pep658=False)
     unused = fake_index.add_pkg_version("library", "2")
     layer = RecordingLayer(damage=damage)
-    client = Client(resolver=NabResolver, compat=layer)
+    client = Client(compat=layer)
 
     plan = await client.resolve(["driver", "library"], index_urls=[fake_index.url])
 
@@ -126,8 +126,8 @@ async def test_unselected_sidecar_error_does_not_reject_an_earlier_pin(
 async def test_failed_read_matters_only_if_the_parent_is_selected(
     nab_client, fake_index, failure
 ):
-    # The first root starts the writer lookup. The second root's adapter
-    # rules out reader 2 before the solver needs writer.
+    # The first root starts the writer lookup. The adapter discovered via
+    # the second root rules out reader 2 and its dependency on writer.
     fake_index.add_pkg_version("reader", "2", requirements=["writer"])
     fallback = fake_index.add_pkg_version("reader", "1")
     fake_index.add_pkg_version("viewer", requirements=["adapter"])
@@ -169,6 +169,10 @@ async def test_failed_read_matters_only_if_the_parent_is_selected(
     reason = "failed listing" if failure == "listing" else "Invalid checksum"
     with pytest.raises(RuntimeError, match=reason):
         await nab_client.resolve("writer")
+
+    # The transitive error must still surface when the parent is required.
+    with pytest.raises(RuntimeError, match=reason):
+        await nab_client.resolve("reader==2")
 
 
 class BlockingIndex(Source):
@@ -241,12 +245,88 @@ class PairedWheels(HostCompatibilityLayer):
         return await super().fetch(url, options)
 
 
+@pytest.fixture
+def runtime_pair(fake_index):
+    lock = DictLockFile({"storage": LockedPackage("storage", "1")})
+    for name in ("first", "second"):
+        wheel = fake_index.add_pkg_version(name, "1", requirements=["storage>=1"])
+        lock.packages[name] = LockedPackage(name, "1", ["storage"])
+        lock.wheels[name] = WheelInfo.from_url(wheel.url)
+
+    fake_index.add_pkg_version("driver", requirements=["storage>=2"])
+    fake_index.add_pkg_version("storage", "2")
+    return lock
+
+
+@pytest.mark.parametrize("override_kind", ["dependency", "request", "constraint"])
+async def test_concurrent_runtime_checks_after_override(
+    fake_index, runtime_pair, override_kind
+):
+    layer = PairedWheels(missing_metadata=False)
+    layer.lockfile = runtime_pair
+    client = Client(compat=layer)
+    roots = ["first", "second"]
+    constraints = []
+    if override_kind == "dependency":
+        roots.insert(0, "driver")
+    elif override_kind == "request":
+        roots.insert(0, "storage>=2")
+    else:
+        constraints.append("storage>=2")
+
+    plan = await asyncio.wait_for(
+        client.resolve(
+            roots, index_urls=["PYODIDE", fake_index.url], constraints=constraints
+        ),
+        timeout=5,
+    )
+
+    assert layer.started == {wheel.url for wheel in runtime_pair.wheels.values()}
+    assert plan.requested_by["storage"] == roots
+
+
+@pytest.mark.parametrize("trigger", ["driver", "storage>=2"])
+@pytest.mark.parametrize("broken", ["first", "second"])
+async def test_failed_runtime_read_cancels_pending_sibling(
+    fake_index, runtime_pair, broken, trigger
+):
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    class StalledRead(HostCompatibilityLayer):
+        @override
+        async def fetch(self, url, options):
+            if not url.endswith(".whl"):
+                return await super().fetch(url, options)
+
+            if url == runtime_pair.wheels[broken].url:
+                await started.wait()
+                raise OSError("unavailable wheel")
+
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+    layer = StalledRead()
+    layer.lockfile = runtime_pair
+    request = Client(compat=layer).resolve(
+        [trigger, "first", "second"], index_urls=["PYODIDE", fake_index.url]
+    )
+
+    with pytest.raises(OSError, match="unavailable wheel"):
+        await asyncio.wait_for(request, timeout=5)
+
+    assert stopped.is_set()
+
+
 @pytest.mark.parametrize("kind", ["direct", "pin", "transitive", "missing-sidecar"])
 async def test_necessary_wheel_reads_overlap_without_fetching_alternatives(
     fake_index, kind
 ):
     layer = PairedWheels(missing_metadata=kind == "missing-sidecar")
-    client = Client(resolver=NabResolver, compat=layer)
+    client = Client(compat=layer)
     names = ["first", "second"]
     wheels = [
         fake_index.add_pkg_version(name, "1", pep658=layer.missing_metadata)
@@ -316,7 +396,7 @@ async def test_parent_pin_can_require_a_wheel_with_a_missing_sidecar(
     # The first wheel can only start once the driver's pins are known.
     # Fail the other sidecar either before or after that point.
     layer = DelayedIndex(missing_metadata=False)
-    client = Client(resolver=NabResolver, compat=layer)
+    client = Client(compat=layer)
 
     plan = await asyncio.wait_for(
         client.resolve(["driver", "first", "second"], index_urls=[fake_index.url]),
@@ -330,7 +410,7 @@ async def test_parent_pin_can_require_a_wheel_with_a_missing_sidecar(
 
 async def test_known_missing_project_precedes_unrelated_downloads(fake_index):
     layer = HostCompatibilityLayer()
-    client = Client(resolver=NabResolver, compat=layer)
+    client = Client(compat=layer)
     fake_index.add_pkg_version("first")
     fake_index.add_pkg_version("unrelated", "1", pep658=False)
     fake_index.add_pkg_version("unrelated", "2", pep658=False)
@@ -343,9 +423,39 @@ async def test_known_missing_project_precedes_unrelated_downloads(fake_index):
     assert not any(url.endswith(".whl") for url in layer.urls)
 
 
+async def test_pending_listing_uses_the_latest_bound(fake_index):
+    fake_index.add_pkg_version("driver", requirements=["library==1", "helper"])
+    fake_index.add_pkg_version("helper")
+    selected = fake_index.add_pkg_version("library", "1")
+    unused = fake_index.add_pkg_version("library", "2")
+    driver_read = asyncio.Event()
+
+    class DelayedLibrary(HostCompatibilityLayer):
+        @override
+        async def fetch(self, url, options):
+            if url.endswith("/library/"):
+                await driver_read.wait()
+            if url.endswith("/helper/"):
+                # The driver has supplied the pin by the time its other
+                # dependency reaches the index.
+                driver_read.set()
+
+            return await super().fetch(url, options)
+
+    layer = DelayedLibrary()
+    client = Client(compat=layer)
+    plan = await asyncio.wait_for(
+        client.resolve(["driver", "library"], index_urls=[fake_index.url]), timeout=5
+    )
+
+    assert selected.url + ".metadata" in layer.urls
+    assert unused.url + ".metadata" not in layer.urls
+    assert plan.requested_by["library"] == ["driver", "library"]
+
+
 async def test_transitive_miss_stops_further_unrelated_downloads(fake_index):
     layer = HostCompatibilityLayer()
-    client = Client(resolver=NabResolver, compat=layer)
+    client = Client(compat=layer)
     fake_index.add_pkg_version("first", requirements=["absent"])
     for name in ("second", "third"):
         for version in ("1", "2"):
@@ -378,7 +488,7 @@ async def test_arrival_order_cannot_change_the_selected_versions(fake_index, del
 
             return await super().fetch(url, options)
 
-    client = Client(resolver=NabResolver, compat=DelayedListing())
+    client = Client(compat=DelayedListing())
     plan = await asyncio.wait_for(
         client.resolve(
             ["first", "left", "right"],
@@ -398,7 +508,7 @@ async def test_arrival_order_cannot_change_the_selected_versions(fake_index, del
 
 async def test_backtracking_prefetches_sidecars_only(fake_index):
     layer = HostCompatibilityLayer()
-    client = Client(resolver=NabResolver, compat=layer)
+    client = Client(compat=layer)
     older = fake_index.add_pkg_version("transfer", "1", pep658=False)
     skipped = fake_index.add_pkg_version("transfer", "2")
     direct = fake_index.add_pkg_version("transfer", "3")
@@ -413,6 +523,59 @@ async def test_backtracking_prefetches_sidecars_only(fake_index):
     assert older.url not in layer.urls
     assert len(set(layer.urls)) == len(layer.urls)
     assert not any(url.endswith(".whl") for url in layer.urls)
+
+
+async def test_backtracking_uses_prefetched_metadata_before_reading_more(
+    nab_client, fake_index
+):
+    fake_index.add_pkg_version("core", "1")
+    fake_index.add_pkg_version("helper")
+    unused = fake_index.add_pkg_version("reader", "1")
+    selected = fake_index.add_pkg_version("reader", "2", requirements=["helper"])
+    for version in ("3", "4"):
+        fake_index.add_pkg_version("reader", version, requirements=["core>=2"])
+
+    plan = await nab_client.resolve(["core==1", "reader"])
+
+    assert [wheel.url for wheel in plan.wheels if wheel.name == "reader"] == [
+        selected.url
+    ]
+    assert unused.url + ".metadata" not in nab_client.compat_layer.urls
+
+
+async def test_long_retry_allows_another_dependency_to_progress(fake_index):
+    fake_index.add_pkg_version("app", requirements=["reader", "viewer"])
+    fake_index.add_pkg_version("viewer", requirements=["helper"])
+    fake_index.add_pkg_version("helper")
+    fake_index.add_pkg_version("core", "1")
+    for version in ("5", "6", "7"):
+        fake_index.add_pkg_version("reader", version, requirements=["core>=2"])
+    selected = fake_index.add_pkg_version("reader", "4")
+    for version in ("1", "2", "3"):
+        fake_index.add_pkg_version("reader", version)
+
+    started = asyncio.Event()
+
+    class BlockedRead(HostCompatibilityLayer):
+        @override
+        async def fetch(self, url, options):
+            if url == selected.url + ".metadata":
+                await started.wait()
+            if url.endswith("/helper/"):
+                started.set()
+
+            return await super().fetch(url, options)
+
+    layer = BlockedRead()
+    request = Client(compat=layer).resolve(
+        ["core==1", "app"], index_urls=[fake_index.url]
+    )
+
+    plan = await asyncio.wait_for(request, timeout=5)
+
+    assert [w.url for w in plan.wheels if w.name == "reader"] == [selected.url]
+    assert layer.urls.count(selected.url + ".metadata") == 1
+    assert plan.requested_by["helper"] == ["app"]
 
 
 @pytest.mark.parametrize("constrained", [True, False])
@@ -462,3 +625,52 @@ async def test_repeated_root_only_fetches_the_requested_file(
             f"{fake_index.url}/internal-lib/",
             requested.url + ".metadata",
         ]
+
+
+@pytest.mark.parametrize(
+    "roots",
+    [
+        ["library==1", "library[fast]"],
+        ["library[fast]", "library==1"],
+        ["library", "library[fast]==1"],
+        ["library==1", "plugin"],
+        ["app", "plugin"],
+    ],
+)
+async def test_extra_uses_the_same_release_without_downloading_others(
+    nab_client, fake_index, roots
+):
+    fake_index.add_pkg_version("app", requirements=["library==1"])
+    fake_index.add_pkg_version("plugin", requirements=["library[fast]"])
+    fake_index.add_pkg_version("helper")
+    selected = fake_index.add_pkg_version("library", "1", extras={"fast": ["helper"]})
+    other = fake_index.add_pkg_version("library", "2", pep658=False)
+
+    plan = await nab_client.resolve(roots)
+
+    urls = nab_client.compat_layer.urls
+    assert urls.count(selected.url + ".metadata") == 1
+    assert other.url not in urls
+    assert plan.requested_by["library"] == roots
+    assert plan.requested_by["helper"] == [
+        root for root in roots if root == "plugin" or "[fast]" in root
+    ]
+
+
+@pytest.mark.parametrize(
+    "roots",
+    [
+        ["library", "library[fast]<=2rc1"],
+        ["library[fast]", "library<=2rc1"],
+    ],
+)
+async def test_extra_shares_an_explicit_prerelease_opt_in(
+    nab_client, fake_index, roots
+):
+    older = fake_index.add_pkg_version("library", "1", extras={"fast": []})
+    preview = fake_index.add_pkg_version("library", "2rc1", extras={"fast": []})
+
+    plan = await nab_client.resolve(roots)
+
+    assert [wheel.url for wheel in plan.wheels] == [preview.url]
+    assert older.url + ".metadata" not in nab_client.compat_layer.urls

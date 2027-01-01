@@ -5,8 +5,10 @@ from typing import override
 
 import pytest
 from fake_index import FakePackageIndex
+from host_compat import DictLockFile
 
 from micropip._vendored.packaging.src.packaging.requirements import InvalidRequirement
+from micropip.compat import LockedPackage
 from micropip.nab import NabResolver
 from micropip.resolution import ResolveRequest
 from micropip.sources import ProjectFile, ProjectPage, Source
@@ -321,6 +323,24 @@ async def test_installed_mismatch_gives_reinstall_option(host_compat_layer):
         await NabResolver(host_compat_layer, request).resolve()
 
 
+async def test_downgrade_avoids_an_unrelated_reinstall_hint(
+    host_compat_layer, fake_index
+):
+    fake_index.add_pkg_version("reader", "2", requirements=["local>=2"])
+    fake_index.add_pkg_version("reader", "1")
+    fake_index.add_pkg_version("broken", requirements=["absent"])
+    request = ResolveRequest(
+        requirements=["reader", "broken"],
+        installed={"local": "1"},
+        index_urls=[fake_index.url],
+    )
+
+    with pytest.raises(ValueError, match="absent") as error:
+        await NabResolver(host_compat_layer, request).resolve()
+
+    assert "reinstall=True" not in str(error.value)
+
+
 @pytest.mark.parametrize("named", [False, True])
 async def test_direct_wheel_respects_installed_version(
     host_compat_layer, fake_index, named
@@ -345,6 +365,22 @@ async def test_direct_wheel_respects_installed_version(
 
     assert not satisfied.packages
     assert not host_compat_layer.urls
+
+
+async def test_conflicting_constraint_needs_no_lookup(nab_client, fake_index):
+    fake_index.add_pkg_version("other")
+    roots = ["other", "demo>=2"]
+
+    with pytest.raises(ValueError, match="demo>=2.*demo<2"):
+        await nab_client.resolve(roots, constraints=["demo<2"])
+
+    assert not nab_client.compat_layer.urls
+
+    plan = await nab_client.resolve(roots, constraints=["demo<2"], keep_going=True)
+
+    assert [str(req) for req in plan.failed] == ["demo>=2"]
+    assert plan.requested_by == {"other": ["other"]}
+    assert not any("/demo/" in url for url in nab_client.compat_layer.urls)
 
 
 async def test_constraint_reports_the_rejected_version(nab_client, fake_index):
@@ -378,10 +414,59 @@ async def test_installed_extra_reads_local_metadata(
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     fake_index.add_pkg_version("tool")
+    # A wheel installed from an index can have the same version as a
+    # runtime build with different dependencies.
+    layer = nab_client.compat_layer
+    layer.lockfile = DictLockFile(
+        {"localdemo": LockedPackage("localdemo", "1", ["runtime-only"])}
+    )
+    layer.add_loaded_package("localdemo", "pypi")
 
     plan = await nab_client.resolve("localdemo[cli]")
 
     assert plan.requested_by == {"tool": ["localdemo[cli]"]}
+
+
+@pytest.mark.parametrize("constraints, version", [([], "2"), (["tool<2"], "1")])
+async def test_installed_dependency_can_have_missing_requirements(
+    nab_client, fake_index, tmp_path, monkeypatch, constraints, version
+):
+    dist = tmp_path / "widget-1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.2\nName: widget\nVersion: 1\n"
+        "Requires-Dist: tool\n    >=1\n"
+        "Requires-Dist: unused; extra == 'test'\n\n"
+        "Requires-Dist: example\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    fake_index.add_pkg_version("viewer", requirements=["widget"])
+    fake_index.add_pkg_version("tool", "1", requirements=["widget"])
+    fake_index.add_pkg_version("tool", "2", requirements=["widget"])
+
+    skipped = await nab_client.resolve("widget", deps=False)
+    direct = await nab_client.resolve("widget", constraints=constraints)
+    shared = await nab_client.resolve(["viewer", "widget"], constraints=constraints)
+
+    assert not skipped.packages
+    assert direct.requested_by == {"tool": ["widget"]}
+    assert direct.packages[0].version == version
+    assert shared.requested_by == {"viewer": ["viewer"], "tool": ["viewer", "widget"]}
+    assert {p.name for p in shared.packages} == {"viewer", "tool"}
+    assert not any("/widget/" in url for url in nab_client.compat_layer.urls)
+
+
+async def test_shared_wheel_must_satisfy_a_later_bound(nab_client, fake_index):
+    fake_index.add_pkg_version("lib", "2", requirements=["old-choice"])
+    fake_index.add_pkg_version("old-choice")
+    chosen = fake_index.add_pkg_version("lib", "1")
+    fake_index.add_pkg_version("driver", requirements=["lib<2"])
+
+    plan = await nab_client.resolve(["lib", "driver"])
+
+    assert [w.url for w in plan.wheels if w.name == "lib"] == [chosen.url]
+    assert plan.requested_by == {"lib": ["lib", "driver"], "driver": ["driver"]}
 
 
 async def test_groups_stop_at_first_project(nab_client, fake_index, httpserver):

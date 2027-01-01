@@ -18,6 +18,7 @@ from micropip._compat import (
     LockedPackage,
     LockFile,
 )
+from micropip.wheelinfo import WheelInfo
 
 
 class DictLockFile(LockFile):
@@ -25,12 +26,16 @@ class DictLockFile(LockFile):
 
     def __init__(self, packages: dict[str, LockedPackage]) -> None:
         self.packages = packages
+        self.wheels: dict[str, WheelInfo] = {}
 
     def __iter__(self) -> Iterator[LockedPackage]:
         return iter(self.packages.values())
 
     def get(self, name: str) -> LockedPackage | None:
         return self.packages.get(name)
+
+    def get_wheel(self, name: str) -> WheelInfo | None:
+        return self.wheels.get(name)
 
     async def load(self, names: list[str]) -> list[str]:
         raise NotImplementedError("Loading packages is only tested in Pyodide.")

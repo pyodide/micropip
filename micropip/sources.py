@@ -39,6 +39,7 @@ from .package_index import (
     PYODIDE,
     PYPI,
     PYPI_URL,
+    IndexResponse,
     ProjectFile,
     ProjectPage,
     project_urls,
@@ -92,13 +93,21 @@ class IndexSource(Source):
         return hash(self.url)
 
     async def get_project(self, name: str, fetch: Fetch) -> ProjectPage | None:
+        result = await self.fetch_project(name, fetch)
+        if result is None:
+            return None
+
+        return result.project_page()
+
+    async def fetch_project(self, name: str, fetch: Fetch) -> IndexResponse | None:
+        """Fetch a project page before decoding individual files."""
         (url,) = project_urls(name, [self.url])
         try:
             response = await fetch(url, headers={"accept": _INDEX_ACCEPT})
         except Exception:
             # Not found (or unreachable): try the next source
             return None
-        return ProjectPage.from_response(name, url, response.text(), response.headers)
+        return IndexResponse(name, url, response)
 
 
 class LockFileSource(Source):

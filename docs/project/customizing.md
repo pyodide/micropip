@@ -146,6 +146,23 @@ class NoLockFileLayer(PyodideCompatibilityLayer):
         self.lockfile = None
 ```
 
+List dependencies as PEP 508 strings in `LockedPackage.requires`, including
+version bounds and markers for extras. If the lock omits some of this
+information, implement `LockFile.get_wheel()` to let micropip read the
+matching wheel. The runtime still installs the package through `load()`.
+
+### Custom Pyodide distributions
+
+Micropip bundles dependency information for known Pyodide wheels. If you
+build your own distribution, you can supply it in each lock entry’s
+`tool.micropip` table to avoid a download during resolution.
+
+Use `file_name` and `sha256` from the wheel you serve. Micropip ignores
+the table if either differs from the lock entry. Set `metadata` to the
+wheel’s UTF-8 `METADATA` text. You can keep just the `Requires-Dist`,
+`Provides-Extra` and `Requires-Python` headers, including continuation lines.
+Only use lock files from trusted sources.
+
 ## Resolving and installing separately
 
 {any}`micropip.Client.install` is {any}`micropip.Client.resolve` followed by
@@ -170,45 +187,19 @@ async for result in client.install_resolution(resolution):
 `resolution.requested_by` maps each package to install (by canonicalized name) to
 the top-level requirements, as written, that pulled it in.
 
-## How the default resolver chooses packages
-
-`micropip.install()` and new clients use {any}`micropip.nab.NabResolver`.
-If two packages require different versions of a dependency, micropip tries
-another release or another compatible wheel of the same release. If no
-combination works, installation raises `ValueError` before changing the
-environment.
-
 With `keep_going=True`, `resolve()` keeps the earliest requests that work
-together and lists the failures in `resolution.failed`. Use
-`install_resolution()` to install that partial plan. The higher-level
-`install()` still raises if any request failed.
+together and lists failures in `resolution.failed`. You can install this
+partial plan with `install_resolution()`. Calling `install()` directly raises
+if any request failed.
 
-A request can mix index wheels and packages from the runtime lock.
-Micropip checks the preferred files together and starts a search if
-a version or source choice needs reconsidering.
+When the index serves separate wheel metadata, `resolve()` uses it to check
+dependencies. Otherwise it downloads the wheel and keeps it for installation.
 
-Micropip looks up independent projects concurrently. When an index provides
-separate metadata, micropip can check several versions before downloading
-the selected wheel. Otherwise it may need to download wheels one at a time
-to read their dependencies. It keeps the selected wheels for installation.
+## Replacing the resolver or the installer
 
-A custom index usually takes precedence over the runtime lock. Micropip
-prefers a compatible stable version from the lock over a withdrawn release
-or a pre-release chosen only as a fallback. Use `pre=True` to allow
-pre-releases, or put `"PYODIDE"` first to prefer the runtime packages.
-
-A runtime lock may omit version bounds, extras or entire dependencies.
-For the supported Pyodide releases, micropip supplements the lock with
-requirements from the matching wheels. A custom lock should list its
-dependencies in `LockedPackage.requires`, including any version bounds.
-
-Implement `LockFile.get_wheel()` to let micropip check the runtime wheel when
-a dependency changes version, a pure Python package has no listed
-dependencies, or a request includes extras. The runtime still installs
-the package through `LockFile.load()`.
-
-To keep the first version selected and inspect warnings about conflicts
-in `resolution.unsatisfied`, use the earlier resolver on a separate client.
+The default resolver is {any}`micropip.nab.NabResolver`. To keep the first
+version selected and inspect conflicts in `resolution.unsatisfied`, pass
+the earlier resolver to {any}`micropip.Client`.
 
 ```python
 from micropip.resolver import Resolver
@@ -216,25 +207,9 @@ from micropip.resolver import Resolver
 legacy = micropip.Client(resolver=Resolver)
 ```
 
-### Supplying wheel metadata in a custom Pyodide lock
-
-If you build your own Pyodide distribution, you can include wheel metadata
-in each package's `tool.micropip` table. This lets micropip check extras
-and dependency bounds without fetching the wheel before installation.
-The runtime still loads the package.
-
-Build the table from the same verified wheel you serve. Set `file_name`
-to its filename, `sha256` to its full hex digest and `metadata` to its
-UTF-8 `METADATA` text. To reduce the size, keep only the `Requires-Dist`,
-`Provides-Extra` and `Requires-Python` headers, including any continuation
-lines. Micropip ignores the table if the filename or digest differs from
-the lock entry. The lock itself must come from a trusted source.
-
-## Replacing the resolver or the installer
-
-Pass `resolver` or `installer` to {any}`micropip.Client`. To change how
-micropip looks up packages, provide a {any}`micropip.sources.Source`.
-To customize the default resolver’s downloads, subclass it.
+To change where micropip looks for packages, supply a
+{any}`micropip.sources.Source`. To customize how the default resolver
+downloads wheels, subclass it.
 
 ```python
 from micropip.nab import NabResolver
@@ -266,8 +241,8 @@ class MyClient(micropip.Client):
     resolver = staticmethod(functools.partial(MyResolver, setting="..."))
 ```
 
-A different resolver only needs the same contract: the factory is called
-with `(compat_layer, request)`, where `request` is a
-{any}`micropip.resolution.ResolveRequest`, and its `async resolve()` returns a
-{any}`micropip.resolution.Resolution`. The request includes the installed
-packages, so the resolver doesn't need to read the environment.
+A resolver factory receives a {any}`micropip.resolution.ResolveRequest`
+with a lazy mapping of installed versions. It returns an object whose
+`async resolve()` method returns a {any}`micropip.resolution.Resolution`.
+If you supply your own version mapping, micropip uses it as a snapshot
+and skips reading installed dependencies from the current interpreter.

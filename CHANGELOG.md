@@ -6,14 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
 - Resolve dependencies with the bundled nab solver by default. Micropip tries
   other versions on conflicts and stops before installation if no plan works.
-  Use `Client(resolver=micropip.resolver.Resolver)` for the previous behavior.
+  Use `micropip.Client(resolver=micropip.resolver.Resolver)` for the previous behavior.
 - Fetch independent project listings and wheel metadata concurrently.
   Check Python version bounds in index listings and wheel metadata.
-- Include dependencies omitted from supported Pyodide locks, such as
-  `idna` for AnyIO and `tzdata` for pandas.
 - Update the vendored `packaging` from 26.3 to 26.4.
+
+### Fixed
+
+- Install missing dependencies of already installed packages, including extras.
+- Include dependencies omitted from supported Pyodide locks, such as
+  `idna` for AnyIO and `tzdata` for pandas. Preserve Pyodide’s replacements
+  when requesting extras or changing a dependency’s version.
 - Prevent Pyodide from overwriting a pinned wheel when its lock uses
   different capitalization or separators in the project name.
 

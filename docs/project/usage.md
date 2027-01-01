@@ -55,15 +55,20 @@ await micropip.install("emfs://.../package.whl")
 
 ## Advanced usage
 
-Pass related requirements in one call so the resolver can choose compatible
-versions together. Already installed versions stay fixed unless you pass
-`reinstall=True`.
+Pass related requirements in one call. If the first choices conflict,
+micropip tries other compatible wheels and versions. If no combination
+works, it raises `ValueError` before installing anything.
 
 ```python
 await micropip.install(["pkg1", "pkg2"])
 ```
 
-A dependency can be refined as per the [PEP-508] spec:
+Micropip also checks the dependencies of installed packages in the request.
+For example, if a notebook preloads `ipywidgets` without its dependencies,
+`await micropip.install("ipywidgets")` can install the missing packages.
+Installed versions stay fixed unless you pass `reinstall=True`.
+
+Use [PEP 508][pep-508] to request a version, URL or extra.
 
 [pep-508]: https://peps.python.org/pep-0508
 
@@ -110,6 +115,12 @@ micropip.set_index_urls(["https://example.com/simple", "PYODIDE"])
 
 If `"PYODIDE"` is not in the list, the lock file is searched first when the index
 URLs are left at the default, and after the given index URLs otherwise.
+To request a newer version than Pyodide supplies, specify a lower bound
+in the requirement or a constraint.
+
+If a custom index has only withdrawn releases or pre-releases, micropip
+prefers a compatible stable version from the lock. Use `pre=True` or name
+a pre-release explicitly to allow it alongside stable versions.
 
 ### Disabling dependency resolution
 
@@ -171,7 +182,6 @@ Over-constrained requirements will fail to resolve, leaving the environment unmo
 
 ```python
 await micropip.install("pkg ==1", constraints=["pkg ==2"])
-# ValueError: Can't find a pure Python 3 wheel for 'pkg==1,==2'.
 ```
 
 ### Setting default constraints

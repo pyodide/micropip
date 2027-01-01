@@ -1,17 +1,16 @@
 import asyncio
-import importlib.metadata
 import logging
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import replace
-from importlib.metadata import PackageNotFoundError
-from typing import cast
+from typing import cast, override
 from urllib.parse import urlparse
 
 from . import package_index
 from ._compat import CompatibilityLayer, FetchResponse
+from ._installed import InstalledPackages
 from ._utils import (
     check_compatible,
     constrain_requirement,
@@ -26,9 +25,9 @@ from ._vendored.packaging.src.packaging.utils import canonicalize_name
 from ._vendored.packaging.src.packaging.version import Version
 from .constants import FAQ_URLS, YANKED_WARNING_MESSAGE
 from .package import PackageMetadata
-from .package_index import ProjectInfo, ProjectPage
+from .package_index import IndexResponse, ProjectInfo, ProjectPage
 from .resolution import Resolution, ResolveRequest, UnsatisfiedRequirement
-from .sources import LockFileSource, Source, ordered_sources, to_source
+from .sources import IndexSource, LockFileSource, Source, ordered_sources, to_source
 from .wheelinfo import WheelInfo
 
 logger = logging.getLogger("micropip")
@@ -89,14 +88,19 @@ class BaseResolver(ABC):
         self.compat_layer = compat_layer
         self.request = request
 
-        # Extras can change the context. Packaging returns a fresh TypedDict
-        # of strings, but a caller's environment still needs a copy.
+        self.installed = (
+            InstalledPackages(compat_layer)
+            if request.installed is None
+            else request.installed
+        )
+
+        # Packaging returns a fresh, string-valued TypedDict. The legacy
+        # resolver can add an extra without mutating the caller's environment.
         self.ctx = (
             cast(dict[str, str], default_environment())
             if request.environment is None
             else request.environment.copy()
         )
-
         self.constrained_reqs, messages = validate_constraints(
             self.request.constraints, self.ctx
         )
@@ -111,20 +115,21 @@ class BaseResolver(ABC):
 
     def installed_version(self, name: str) -> str | None:
         """The installed version of ``name`` (a canonicalized name), if any."""
-        if self.request.installed is not None:
-            return self.request.installed.get(name)
-
-        try:
-            return importlib.metadata.version(name)
-        except PackageNotFoundError:
-            return None
+        return self.installed.get(name)
 
     async def find_project(
         self, name: str, sources: Iterable[Source]
-    ) -> ProjectPage | None:
+    ) -> ProjectPage | IndexResponse | None:
         """Use the first source in a group that lists the project."""
+        page: ProjectPage | IndexResponse | None
         for source in sources:
-            page = await source.get_project(name, self.fetch)
+            # Only the standard index can defer parsing until the resolver
+            # knows which files it needs. Subclasses can supply their own pages.
+            if type(source) is IndexSource:
+                page = await source.fetch_project(name, self.fetch)
+            else:
+                page = await source.get_project(name, self.fetch)
+
             if page is not None:
                 return page
 
@@ -230,6 +235,7 @@ class Resolver(BaseResolver):
         self.requested_by: dict[str, list[str]] = {}
         self.unsatisfied: list[UnsatisfiedRequirement] = []
 
+    @override
     async def resolve(self) -> Resolution:
         """
         Resolve the requirements of the request.
@@ -633,6 +639,8 @@ class Resolver(BaseResolver):
             to_source(entry) for entry in index_urls if not _is_lockfile_entry(entry)
         )
         page = await self.find_project(name, sources)
+        if isinstance(page, IndexResponse):
+            page = page.project_page()
         if page is not None:
             return ProjectInfo.from_project_page(page)
 

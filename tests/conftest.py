@@ -9,7 +9,6 @@ from pytest_httpserver import HTTPServer
 from pytest_pyodide.runner import JavascriptException
 
 from micropip._vendored.packaging.src.packaging.utils import parse_wheel_filename
-from micropip.nab import NabResolver
 
 
 def pytest_addoption(parser):
@@ -313,6 +312,5 @@ def host_package_manager(host_compat_layer):
 
 @pytest.fixture
 def nab_client(host_package_manager, fake_index):
-    host_package_manager.resolver = NabResolver
     host_package_manager.index_urls = [fake_index.url]
     return host_package_manager

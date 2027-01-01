@@ -5,6 +5,7 @@ from pytest_pyodide import run_in_pyodide
 
 from micropip.package_index import ProjectFile, ProjectPage
 from micropip.resolution import ResolveRequest
+from micropip.resolver import Resolver
 from micropip.sources import IndexSource, LockFileSource, Source, to_source
 
 CORS = {"Access-Control-Allow-Origin": "*"}
@@ -98,6 +99,63 @@ def test_to_source():
     assert to_source(source) is source
 
 
+@pytest.mark.asyncio
+async def test_index_exposes_all_files_and_resolves_relative_wheel_urls(
+    host_package_manager, host_compat_layer, httpserver
+):
+    # The newest release only has a source archive. Its directory also
+    # lists a valid wheel for a different project.
+    files = [
+        {"filename": "reader-3.tar.gz", "url": "reader-3.tar.gz"},
+        {"filename": "other-2-py3-none-any.whl", "url": "other.whl"},
+        {
+            "filename": "reader-1-py3-none-any.whl",
+            "url": "../../files/reader.whl?download=1",
+            "hashes": {"sha256": "abc"},
+            "core-metadata": True,
+        },
+    ]
+    httpserver.expect_request("/simple/reader/").respond_with_data(
+        json.dumps({"name": "Reader", "files": files}),
+        content_type="application/vnd.pypi.simple.v1+json; charset=utf-8",
+    )
+    index = IndexSource(httpserver.url_for("/simple"))
+
+    page = await index.get_project("reader", Resolver(host_compat_layer).fetch)
+    plan = await host_package_manager.resolve("reader", index_urls=[index], deps=False)
+
+    assert [file.filename for file in page.files] == [
+        item["filename"] for item in files
+    ]
+    (wheel,) = plan.wheels
+    assert (
+        wheel.url
+        == page.files[2].url
+        == httpserver.url_for("/files/reader.whl") + "?download=1"
+    )
+    assert wheel.sha256 == "abc"
+    assert wheel.pep658_metadata_available()
+
+
+@pytest.mark.asyncio
+async def test_index_subclass_can_restrict_the_releases(
+    host_package_manager, fake_index
+):
+    older = fake_index.add_pkg_version("reader", "1")
+    fake_index.add_pkg_version("reader", "2")
+
+    class RestrictedIndex(IndexSource):
+        async def get_project(self, name, fetch):
+            page = await super().get_project(name, fetch)
+            page.files = [file for file in page.files if file.url == older.url]
+            return page
+
+    index = RestrictedIndex(fake_index.url)
+    plan = await host_package_manager.resolve("reader", index_urls=[index])
+
+    assert [wheel.url for wheel in plan.wheels] == [older.url]
+
+
 @pytest.mark.parametrize(
     ("index_urls", "expected"),
     [
@@ -126,8 +184,6 @@ class InMemorySource(Source):
 
 @pytest.mark.asyncio
 async def test_custom_source_before_index(host_compat_layer, fake_index):
-    from micropip.resolver import Resolver
-
     in_source = fake_index.add_pkg_version("in-source", "1.0.0")
     fake_index.add_pkg_version("in-source", "2.0.0")
     fake_index.add_pkg_version("index-only")

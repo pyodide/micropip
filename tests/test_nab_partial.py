@@ -84,6 +84,68 @@ async def test_partial_result_does_not_retry_unrelated_versions(
     assert older.url not in host_compat_layer.urls
 
 
+async def test_partial_retry_keeps_unrelated_pins_together(nab_client, fake_index):
+    fake_index.add_pkg_version("app", "1")
+    fake_index.add_pkg_version("app", "2")
+    pinned = fake_index.add_pkg_version("lib", "1")
+    unused = fake_index.add_pkg_version("lib", "2", pep658=False)
+
+    plan = await nab_client.resolve(
+        ["app==1", "lib", "lib==1", "app==2"], keep_going=True
+    )
+
+    assert [str(r) for r in plan.failed] == ["app==2"]
+    assert [w.url for w in plan.wheels if w.name == "lib"] == [pinned.url]
+    assert unused.url not in nab_client.compat_layer.urls
+
+
+@pytest.mark.parametrize("nested", [False, True])
+async def test_failed_root_ignores_a_successful_downgrade(
+    nab_client, fake_index, nested
+):
+    fake_index.add_pkg_version("reader", "2", requirements=["unused"])
+    working = fake_index.add_pkg_version("reader", "1")
+    requires = ["absent-a", "absent-b"]
+    if nested:
+        fake_index.add_pkg_version("first", requirements=["absent-a"])
+        fake_index.add_pkg_version("second", requirements=["absent-b"])
+        requires = ["first", "second"]
+
+    fake_index.add_pkg_version("broken", requirements=requires)
+    roots = ["reader", "broken"]
+
+    with pytest.raises(ValueError, match="absent") as error:
+        await nab_client.resolve(roots)
+
+    plan = await nab_client.resolve(roots, keep_going=True)
+
+    assert "unused" not in str(error.value)
+    assert [wheel.url for wheel in plan.wheels] == [working.url]
+    assert [str(req) for req in plan.failed] == ["absent-a", "absent-b", "broken"]
+
+
+async def test_failed_root_requires_the_rejected_version(nab_client, fake_index):
+    fake_index.add_pkg_version("reader", "2", requirements=["absent-a", "absent-b"])
+    working = fake_index.add_pkg_version("reader", "1")
+    fake_index.add_pkg_version("plugin", requirements=["reader==2"])
+
+    plan = await nab_client.resolve(["reader", "plugin"], keep_going=True)
+
+    assert [wheel.url for wheel in plan.wheels] == [working.url]
+    assert [str(req) for req in plan.failed] == ["absent-a", "absent-b", "plugin"]
+
+
+@pytest.mark.parametrize("roots", [["app", "missing"], ["missing", "app"]])
+async def test_missing_root_is_also_a_dependency(nab_client, fake_index, roots):
+    fake_index.add_pkg_version("app", "2", requirements=["missing"])
+    usable = fake_index.add_pkg_version("app", "1")
+
+    result = await nab_client.resolve(roots, keep_going=True)
+
+    assert [str(req) for req in result.failed] == ["missing"]
+    assert [w.url for w in result.wheels] == [usable.url]
+
+
 async def test_partial_result_checks_each_root_bound(nab_client, fake_index):
     wheel = fake_index.add_pkg_version("reader", "1")
     fake_index.add_pkg_version("native", tag="cp39-cp39-win_amd64")
