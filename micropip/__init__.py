@@ -11,6 +11,7 @@ The :py:class:`Client` used by the top-level functions.
 """
 
 install = default_client.install
+sync = default_client.sync
 set_index_urls = default_client.set_index_urls
 list = default_client.list_packages
 set_constraints = default_client.set_constraints
@@ -24,6 +25,7 @@ __all__ = [
     "Client",
     "default_client",
     "install",
+    "sync",
     "list",
     "freeze",
     "add_mock_package",

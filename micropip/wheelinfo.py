@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import ParseResult, unquote, urlparse
@@ -33,6 +34,10 @@ class WheelInfo:
     yanked_reason: str | bool = (
         False  # Whether the wheel has been yanked and the reason (if given) (PEP-592)
     )
+    hashes: Mapping[str, str] | None = (
+        None  # Multiple hashes, e.g. from PEP 751 pylock.toml
+    )
+    _source: str | None = field(default=None, repr=False, compare=False)
     _best_tag_index: int | None = field(default=None, repr=False, compare=False)
 
     # Fields below are only available after downloading the wheel, i.e. after calling `set_data()`.
@@ -132,15 +137,25 @@ class WheelInfo:
     @property
     def source(self) -> str:
         """Where the wheel was installed from, as reported by ``micropip.list()``."""
+        if self._source is not None:
+            return self._source
         return "pypi" if self.sha256 is not None else self.url
 
     def validate_checksum(self) -> None:
         """
-        Compare the hash of the wheel file with the one provided by the package index.
+        Compare the hash of the wheel file with the one provided by the package index
+        or lock file.
 
         Raises ``RuntimeError`` if they do not match.
         """
-        _validate_sha256_checksum(self.data, self.sha256)
+        if self.hashes:
+            _validate_hashes(self.data, self.hashes)
+            if self.sha256 is not None and not any(
+                k.lower() == "sha256" for k in self.hashes
+            ):
+                _validate_sha256_checksum(self.data, self.sha256)
+        else:
+            _validate_sha256_checksum(self.data, self.sha256)
 
     def install_metadata(self) -> dict[str, str]:
         """The extra files to write into the ``.dist-info`` directory on install."""
@@ -177,7 +192,7 @@ class WheelInfo:
                 metadata_path = (
                     Path(wheel_dist_info_dir(zf, self.name)) / Metadata.PKG_INFO
                 )
-                self._metadata = Metadata(zipfile.Path(zf, str(metadata_path)))
+                self._metadata = Metadata(zipfile.Path(zf, metadata_path.as_posix()))
 
     def pep658_metadata_available(self) -> bool:
         """
@@ -213,6 +228,20 @@ class WheelInfo:
         return requires
 
 
+def _validate_hashes(data: bytes, hashes: Mapping[str, str]) -> None:
+    for algorithm, expected in hashes.items():
+        try:
+            hasher = hashlib.new(algorithm.lower())
+            hasher.update(data)
+            actual = hasher.hexdigest()
+        except (ValueError, TypeError) as e:
+            raise RuntimeError(f"Unsupported hash algorithm: {algorithm!r}") from e
+        if actual != expected.lower():
+            raise RuntimeError(
+                f"Invalid {algorithm} checksum: expected {expected}, got {actual}"
+            )
+
+
 def _validate_sha256_checksum(data: bytes, expected: str | None = None) -> None:
     if expected is None:
         # No checksums available, e.g. because installing
@@ -220,7 +249,7 @@ def _validate_sha256_checksum(data: bytes, expected: str | None = None) -> None:
         return
 
     actual = _generate_package_hash(data)
-    if actual != expected:
+    if actual != expected.lower():
         raise RuntimeError(f"Invalid checksum: expected {expected}, got {actual}")
 
 
