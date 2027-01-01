@@ -7,8 +7,11 @@ import zipfile
 from collections.abc import Iterable
 from pathlib import Path
 
-from ._vendored.packaging.src.packaging.markers import prepare_environment
-from ._vendored.packaging.src.packaging.requirements import Requirement
+from ._vendored.packaging.src.packaging.markers import Marker, prepare_environment
+from ._vendored.packaging.src.packaging.requirements import (
+    InvalidRequirement,
+    Requirement,
+)
 from ._vendored.packaging.src.packaging.utils import canonicalize_name
 
 
@@ -61,24 +64,23 @@ class UnknownExtra(KeyError):
     """A wheel does not provide the requested extra."""
 
 
-class Metadata:
-    """
-    Represents a metadata file in a wheel
-    """
+class WheelHeaders:
+    """Read core metadata without parsing requirements for a version lookup."""
 
-    PKG_INFO = "METADATA"
-
-    def __init__(self, metadata: Path | zipfile.Path | bytes):
-        data = metadata if isinstance(metadata, bytes) else metadata.read_bytes()
-
+    def __init__(self, data: bytes) -> None:
         # The description can be large and include examples of dependency headers.
-        end = re.search(rb"\r?\n\r?\n", data)
+        end = re.search(rb"\n\r?\n", data)
         headers = data[: end.start()] if end else data
-        unfolded = re.sub(rb"\r?\n[ \t]+", b" ", headers)
-        self.metadata = unfolded.decode("utf-8").splitlines()
 
+        if b"\n " in headers or b"\n\t" in headers:
+            headers = re.sub(rb"\r?\n[ \t]+", b" ", headers)
+
+        self.metadata = headers.decode("utf-8").splitlines()
+
+        self.name: str | None = None
+        self.version: str | None = None
         self.requires_python: str | None = None
-        self._requirements: list[Requirement] = []
+        self.requires_dist: list[str] = []
         self._extras: set[str] = set()
         for line in self.metadata:
             key, separator, value = line.partition(":")
@@ -86,13 +88,54 @@ class Metadata:
                 continue
 
             key = key.lower()
-            if key == "requires-python":
+            if key == "version":
+                self.version = value.strip()
+            elif key == "requires-python":
                 self.requires_python = value.strip()
             elif key == "requires-dist":
-                self._requirements.append(Requirement(value.partition(" #")[0].strip()))
+                self.requires_dist.append(value.partition(" #")[0].strip())
             elif key == "provides-extra":
                 self._extras.add(canonicalize_name(value.strip()))
+            elif key == "name":
+                self.name = value.strip()
 
+
+def _parse_dependency(text: str, markers: dict[str, Marker]) -> Requirement:
+    """Reuse a marker within one wheel, keeping each requirement independent."""
+    dependency, separator, condition = text.partition(";")
+    if not separator or "@" in dependency:
+        # A semicolon can belong to a direct URL.
+        return Requirement(text)
+
+    marker = markers.get(condition)
+    if marker is None:
+        req = Requirement(text)
+        if req.marker is not None:
+            markers[condition] = req.marker
+        return req
+
+    try:
+        req = Requirement(dependency)
+    except InvalidRequirement:
+        # Keep the original input and location in the parser's diagnostic.
+        return Requirement(text)
+    req.marker = marker
+    return req
+
+
+class Metadata(WheelHeaders):
+    """Evaluate a wheel's dependencies for the requested extras."""
+
+    PKG_INFO = "METADATA"
+
+    def __init__(self, metadata: Path | zipfile.Path | bytes):
+        super().__init__(
+            metadata if isinstance(metadata, bytes) else metadata.read_bytes()
+        )
+        markers: dict[str, Marker] = {}
+        self._requirements = [
+            _parse_dependency(text, markers) for text in self.requires_dist
+        ]
         self._active: dict[str, tuple[Requirement, ...]] = {}
 
     def _matching_requirements(

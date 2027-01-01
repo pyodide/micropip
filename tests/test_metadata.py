@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from micropip._vendored.packaging.src.packaging.requirements import InvalidRequirement
 from micropip.metadata import Metadata, UnknownExtra
 
 TEST_METADATA_DIR = Path(__file__).parent / "test_data" / "metadata"
@@ -37,6 +38,30 @@ def test_Metadata_requires(metadata_path, extras, expected):
     reqs = m.requires(extras)
     reqs_set = {r.name for r in reqs}
     assert reqs_set == set(expected)
+
+
+def test_shared_marker_keeps_each_requirement_and_its_environment():
+    metadata = Metadata(
+        b'Requires-Dist: first[a]>=2; python_version >= "3.14"\n'
+        b'Requires-Dist: second[b]<4; python_version >= "3.14"\n'
+        b'Requires-Dist: third @ https://example.org/path;param ; python_version >= "3.14"\n'
+    )
+
+    first, second, third = metadata.requires(environment={"python_version": "3.14"})
+
+    assert (first.extras, str(first.specifier)) == ({"a"}, ">=2")
+    assert (second.extras, str(second.specifier)) == ({"b"}, "<4")
+    assert third.url == "https://example.org/path;param"
+    assert not metadata.requires(environment={"python_version": "3.13"})
+
+
+def test_invalid_dependency_preserves_the_complete_requirement():
+    text = 'broken >=; extra == "cli"'
+
+    with pytest.raises(InvalidRequirement) as error:
+        Metadata(f'Requires-Dist: ok; extra == "cli"\nRequires-Dist: {text}\n'.encode())
+
+    assert error.value.source == text
 
 
 def test_Metadata_equivalent_extras():
