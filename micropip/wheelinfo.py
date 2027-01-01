@@ -3,12 +3,14 @@ import io
 import json
 import zipfile
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import ParseResult, unquote, urlparse
 
 from ._utils import best_compatible_tag_index, parse_wheel_filename
 from ._vendored.packaging.src.packaging.requirements import Requirement
 from ._vendored.packaging.src.packaging.tags import Tag
+from ._vendored.packaging.src.packaging.utils import canonicalize_name
 from ._vendored.packaging.src.packaging.version import Version
 from .metadata import Metadata, safe_name, wheel_dist_info_dir
 from .types import DistributionMetadata
@@ -34,17 +36,24 @@ class WheelInfo:
         False  # Whether the wheel has been yanked and the reason (if given) (PEP-592)
     )
     _best_tag_index: int | None = field(default=None, repr=False, compare=False)
+    _index_requires_python: str | None = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+    fallback_url: str | None = field(default=None, kw_only=True)
 
-    # Fields below are only available after downloading the wheel, i.e. after calling `set_data()`.
-
+    # A separate metadata response can arrive before the wheel itself.
     _data: bytes | None = field(default=None, repr=False)  # Wheel file contents.
     _metadata: Metadata | None = None  # Wheel metadata.
     _requires: list[Requirement] | None = None  # List of requirements.
 
     def __post_init__(self):
         self._project_name = safe_name(self.name)
-        self.metadata_url = self.url + ".metadata"
         self.yanked = bool(self.yanked_reason)
+
+    @property
+    def platform_independent(self) -> bool:
+        """Whether the filename includes a tag for all platforms."""
+        return any(tag.platform == "any" for tag in self.tags)
 
     @property
     def best_tag_index(self) -> int | None:
@@ -95,6 +104,7 @@ class WheelInfo:
         core_metadata: DistributionMetadata = None,
         yanked_reason: str | bool = False,
         best_tag_index: int | None = None,
+        requires_python: str | None = None,
     ) -> "WheelInfo":
         """Extract available metadata from response received from package index"""
         parsed_url = urlparse(url)
@@ -113,6 +123,7 @@ class WheelInfo:
             core_metadata=core_metadata,
             yanked_reason=yanked_reason,
             _best_tag_index=best_tag_index,
+            _index_requires_python=requires_python,
         )
 
     @property
@@ -153,7 +164,7 @@ class WheelInfo:
 
         if self._requires:
             metadata["PYODIDE_REQUIRES"] = json.dumps(
-                sorted(x.name for x in self._requires)
+                sorted({canonicalize_name(req.name) for req in self._requires})
             )
 
         return metadata
@@ -179,11 +190,20 @@ class WheelInfo:
                 )
                 self._metadata = Metadata(zipfile.Path(zf, str(metadata_path)))
 
+    @cached_property
+    def metadata_url(self) -> str:
+        """Append the metadata suffix to the filename, keeping any query string."""
+        url = self.parsed_url
+        if not url.query and not url.fragment:
+            return self.url + ".metadata"
+
+        return url._replace(path=url.path + ".metadata", fragment="").geturl()
+
     def pep658_metadata_available(self) -> bool:
         """
         Check if the wheel's metadata is exposed via PEP 658.
         """
-        return self.core_metadata is not None
+        return bool(self.core_metadata)
 
     def set_pep658_metadata(self, data: bytes) -> None:
         """
@@ -199,7 +219,22 @@ class WheelInfo:
 
         self._metadata = Metadata(data)
 
-    def requires(self, extras: set[str]) -> list[Requirement]:
+    @property
+    def has_metadata(self) -> bool:
+        """Whether the wheel's dependency metadata is available."""
+        return self._metadata is not None
+
+    @property
+    def requires_python(self) -> str | None:
+        """Use the project page until the wheel supplies its own bound."""
+        if self._metadata is not None and self._metadata.requires_python is not None:
+            return self._metadata.requires_python
+
+        return self._index_requires_python
+
+    def requires(
+        self, extras: set[str], *, environment: dict[str, str] | None = None
+    ) -> list[Requirement]:
         """
         Get a list of requirements for the wheel.
         """
@@ -208,7 +243,7 @@ class WheelInfo:
                 "Micropip internal error: attempted to get requirements before downloading the wheel?"
             )
 
-        requires = self._metadata.requires(extras)
+        requires = self._metadata.requires(extras, environment=environment)
         self._requires = requires
         return requires
 

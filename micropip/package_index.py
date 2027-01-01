@@ -2,14 +2,18 @@ import json
 import string
 import sys
 from collections import defaultdict
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin
 
-from ._utils import is_package_compatible, parse_version
+from ._compat import FetchResponse
+from ._utils import is_package_compatible, parse_version, parse_wheel_filename
 from ._vendored.mousebender.simple import from_project_details_html
-from ._vendored.packaging.src.packaging.utils import InvalidWheelFilename
+from ._vendored.packaging.src.packaging.utils import (
+    InvalidWheelFilename,
+    canonicalize_name,
+)
 from ._vendored.packaging.src.packaging.version import InvalidVersion, Version
 from .types import DistributionMetadata
 from .wheelinfo import WheelInfo
@@ -23,6 +27,7 @@ PYPI_URL = "https://pypi.org/simple"
 DEFAULT_INDEX_URLS = [PYPI_URL]
 
 _formatter = string.Formatter()
+_SIMPLE_JSON = "application/vnd.pypi.simple.v1+json"
 
 
 @dataclass
@@ -58,12 +63,19 @@ class ProjectFile:
         # project (thousands for e.g. numpy), and most URLs are absolute.
         if base_url and "://" not in url:
             url = urljoin(base_url, url)
+
+        # An explicit false value takes precedence over legacy metadata keys.
+        metadata = data.get("core-metadata")
+        if metadata is None:
+            metadata = data.get(
+                "dist-info-metadata", data.get("data-dist-info-metadata")
+            )
+
         return cls(
             filename=data["filename"],
             url=url,
             hashes=data.get("hashes") or data.get("digests") or {},
-            core_metadata=data.get("core-metadata")
-            or data.get("data-dist-info-metadata"),
+            core_metadata=metadata,
             yanked=data.get("yanked", False),
             requires_python=data.get("requires-python") or data.get("requires_python"),
             size=data.get("size"),
@@ -134,7 +146,7 @@ class ProjectPage:
         for version_str, release_files in data_dict["releases"].items():
             # Skip empty releases, and releases whose version is not PEP 440
             # compliant (even if their files have valid versions)
-            if not release_files or not _is_valid_pep440_version(version_str)[1]:
+            if not release_files or _parse_version(version_str) is None:
                 continue
             versions.append(version_str)
             files.extend(ProjectFile.from_dict(f, base_url) for f in release_files)
@@ -150,12 +162,11 @@ class ProjectPage:
 
         The format is selected by the ``content-type`` response header.
         """
-        content_type = headers.get("content-type", "").lower()
-        main_content_type = content_type.split(";")[0].strip()
+        content_type = _content_type(headers)
+        if content_type == _SIMPLE_JSON:
+            return cls.from_simple_json_api(content, base_url=url)
 
-        match main_content_type:
-            case "application/vnd.pypi.simple.v1+json":
-                return cls.from_simple_json_api(content, base_url=url)
+        match content_type:
             case "application/json":
                 return cls.from_json_api(content, base_url=url, name=name)
             case "application/vnd.pypi.simple.v1+html" | "text/html":
@@ -163,8 +174,91 @@ class ProjectPage:
             case _:
                 raise ValueError(
                     f"Error trying to decode url: {url}: "
-                    f"unsupported content type: {content_type}"
+                    f"unsupported content type: {headers.get('content-type', '')}"
                 )
+
+
+def _content_type(headers: dict[str, str]) -> str:
+    return headers.get("content-type", "").partition(";")[0].strip().lower()
+
+
+type _File = ProjectFile | dict[str, Any]
+
+
+@dataclass
+class IndexResponse:
+    """An index response the resolver can inspect before constructing file records."""
+
+    name: str
+    url: str
+    response: FetchResponse
+
+    def project_page(self) -> ProjectPage:
+        return ProjectPage.from_response(
+            self.name, self.url, self.response.text(), self.response.headers
+        )
+
+    def file_entries(self) -> tuple[str, Iterable[_File]]:
+        if _content_type(self.response.headers) == _SIMPLE_JSON:
+            # A large index can list thousands of files. Keep the raw
+            # entries until the resolver needs a wheel from this release.
+            data = json.loads(self.response.text())
+            return data["name"], data["files"]
+
+        page = self.project_page()
+        return page.name, page.files
+
+
+class WheelCandidates:
+    """Group wheel files by release and check their tags only when needed."""
+
+    def __init__(
+        self,
+        name: str,
+        project: ProjectPage | IndexResponse,
+        parse: Callable[[str], Version],
+    ) -> None:
+        if isinstance(project, IndexResponse):
+            listed, files = project.file_entries()
+            self._base_url = project.url
+        else:
+            listed, files = project.name, project.files
+            self._base_url = ""
+
+        if canonicalize_name(listed) != name:
+            raise ValueError(f"Expected a listing for {name}, got {listed}.")
+
+        self.name = name
+        releases: dict[Version, list[_File]] = defaultdict(list)
+        for file in files:
+            filename = file["filename"] if isinstance(file, dict) else file.filename
+            if not _fast_check_incompatibility(filename):
+                continue
+
+            # The full wheel name is validated when we read the release.
+            parts = filename.split("-", 2)
+            if len(parts) != 3:
+                continue
+
+            try:
+                version = parse(parts[1])
+            except InvalidVersion:
+                continue
+
+            releases[version].append(file)
+
+        self.releases = releases
+        self.versions = sorted(releases, reverse=True)
+
+    def compatible_wheels(self, version: Version) -> Generator[WheelInfo, None, None]:
+        entries = self.releases[version]
+        records = (
+            ProjectFile.from_dict(f, self._base_url) if isinstance(f, dict) else f
+            for f in entries
+        )
+        for wheel in ProjectInfo.compatible_wheels(records, version, self.name):
+            if parse_wheel_filename(wheel.filename)[0] == self.name:
+                yield wheel
 
 
 @dataclass
@@ -191,8 +285,8 @@ class ProjectInfo:
         # but it is required to ensure that the same class instance is returned
         # from JSON and Simple JSON APIs.
         for version_str in page.versions:
-            version, ok = _is_valid_pep440_version(version_str)
-            if ok and version:
+            version = _parse_version(version_str)
+            if version is not None:
                 releases[version] = []
 
         for file in page.files:
@@ -226,8 +320,8 @@ class ProjectInfo:
         )
 
     @classmethod
-    def _compatible_wheels(
-        cls, files: list[ProjectFile], version: Version, name: str
+    def compatible_wheels(
+        cls, files: Iterable[ProjectFile], version: Version, name: str
     ) -> Generator[WheelInfo, None, None]:
         for file in files:
             # Checking compatibility takes a bit of time,
@@ -246,6 +340,7 @@ class ProjectInfo:
                 core_metadata=file.core_metadata,
                 yanked_reason=file.yanked,
                 best_tag_index=tag_index,
+                requires_python=file.requires_python,
             )
 
     @classmethod
@@ -258,7 +353,7 @@ class ProjectInfo:
         """
 
         releases_compatible = {
-            version: cls._compatible_wheels(files, version, name=name)
+            version: cls.compatible_wheels(files, version, name=name)
             for version, files in releases.items()
         }
 
@@ -273,17 +368,11 @@ class ProjectInfo:
         )
 
 
-def _is_valid_pep440_version(version_str: str) -> tuple[Version | None, bool]:
-    """
-    Check if the given string is a valid PEP 440 version.
-    Since parsing a version is expensive, we return the parsed version as well,
-    so that it can be reused if needed.
-    """
+def _parse_version(text: str) -> Version | None:
     try:
-        version = Version(version_str)
-        return version, True
+        return Version(text)
     except InvalidVersion:
-        return None, False
+        return None
 
 
 def _fast_check_incompatibility(filename: str) -> bool:

@@ -1,14 +1,15 @@
 import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, override
+from urllib.parse import unquote, urljoin, urlparse
 
-from pyodide.ffi import create_proxy, to_js
+from pyodide.ffi import JsException, create_proxy, to_js
 from pyodide.http import pyfetch
 
 from .._vendored.packaging.src.packaging.utils import canonicalize_name
-from ._pyodide_lock import freeze_lockfile
+from ..wheelinfo import WheelInfo
+from ._pyodide_lock import freeze_lockfile, locked_package, locked_wheel
 from .compatibility_layer import (
     CompatibilityLayer,
     FetchOptions,
@@ -54,22 +55,32 @@ class PyodideLockFile(LockFile):
 
     def __iter__(self) -> Iterator[LockedPackage]:
         for name, package in self.packages.items():
-            yield self._locked_package(name, package)
+            yield locked_package(name, package)
 
     def get(self, name: str) -> LockedPackage | None:
         package = self.packages.get(name)
         if package is None:
             return None
-        return self._locked_package(name, package)
 
-    @staticmethod
-    def _locked_package(name: str, package: dict[str, Any]) -> LockedPackage:
-        return LockedPackage(
-            name=name,
-            version=str(package["version"]),
-            # pyodide-lock.json only records the names of dependencies
-            requires=list(package.get("depends", [])),
-        )
+        return locked_package(name, package)
+
+    @override
+    def get_wheel(self, name: str) -> WheelInfo | None:
+        package = self.packages.get(name)
+        if package is None:
+            return None
+
+        wheel = locked_wheel(package, self.base_url)
+        if wheel is None:
+            return None
+
+        # In Node, loadPackage checks the local package cache before the CDN.
+        if wheel.parsed_url.scheme == "file" and package["file_name"] == wheel.filename:
+            cdn = pyodide_js._api.config.cdnUrl
+            if cdn:
+                wheel.fallback_url = urljoin(cdn, wheel.filename)
+
+        return wheel
 
     async def load(self, names: list[str]) -> list[str]:
         # What is loaded is decided by checking pyodide.loadedPackages after
@@ -107,7 +118,9 @@ class PyodideLockFile(LockFile):
         return loaded
 
     def freeze(self) -> str:
-        return freeze_lockfile(self.packages, self.info, self.base_url)
+        return freeze_lockfile(
+            self.packages, self.info, self.base_url, loadedPackages.to_py()
+        )
 
 
 class PyodideCompatibilityLayer(CompatibilityLayer):
@@ -128,7 +141,16 @@ class PyodideCompatibilityLayer(CompatibilityLayer):
                 return FetchResponse(Path(parsed_url.path).read_bytes())
             case "file":
                 # A path in the native file system (Node.js only)
-                return FetchResponse((await loadBinaryFile(parsed_url.path)).to_bytes())
+                path = unquote(parsed_url.path)
+                try:
+                    data = await loadBinaryFile(path)
+                except JsException as error:
+                    if getattr(error, "code", None) != "ENOENT":
+                        raise
+
+                    raise FileNotFoundError(path) from error
+
+                return FetchResponse(data.to_bytes())
             case "http" | "https" | "":
                 # An empty scheme is a URL relative to the page
                 pass
@@ -181,11 +203,25 @@ class PyodideCompatibilityLayer(CompatibilityLayer):
     def loaded_packages(self) -> dict[str, str]:
         return loadedPackages.to_py()
 
+    def _loaded_name(self, name: str) -> str:
+        # loadPackage looks up the recipe's original name (e.g. MarkupSafe).
+        # A different key lets it overwrite an installed wheel of that project.
+        key = canonicalize_name(name)
+        if isinstance(self.lockfile, PyodideLockFile):
+            package = self.lockfile.packages.get(key)
+            if package is not None:
+                return package["name"]
+
+        return key
+
     def add_loaded_package(self, name: str, source: str) -> None:
-        setattr(loadedPackages, name, source)
+        setattr(loadedPackages, self._loaded_name(name), source)
 
     def remove_loaded_package(self, name: str) -> bool:
         if not hasattr(loadedPackages, name):
-            return False
+            name = self._loaded_name(name)
+            if not hasattr(loadedPackages, name):
+                return False
+
         delattr(loadedPackages, name)
         return True

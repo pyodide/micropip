@@ -6,6 +6,7 @@ from pytest_pyodide import run_in_pyodide
 
 import micropip._utils as _utils
 from micropip._vendored.packaging.src.packaging.requirements import Requirement
+from micropip._vendored.packaging.src.packaging.tags import Tag
 
 
 def test_get_root():
@@ -173,6 +174,18 @@ def test_best_compatible_tag(package, version, incompatible_tags, compatible_tag
     sorted_tags = sorted(tags, key=best_compatible_tag_index)
     sorted_tags.reverse()
     assert sorted_tags == tags
+
+
+def test_best_tag_with_more_wheel_tags_than_supported_tags():
+    supported = _utils.sys_tags()
+    unsupported = frozenset(
+        Tag("py3", "none", f"other_{i}") for i in range(len(supported))
+    )
+
+    assert _utils.best_compatible_tag_index(unsupported) is None
+    for tags in (frozenset(), unsupported):
+        choices = tags.union({supported[-1], supported[1]})
+        assert _utils.best_compatible_tag_index(choices) == 1
 
 
 def test_validate_constraints_valid(valid_constraint):

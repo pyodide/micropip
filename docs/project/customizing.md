@@ -146,6 +146,23 @@ class NoLockFileLayer(PyodideCompatibilityLayer):
         self.lockfile = None
 ```
 
+List dependencies as PEP 508 strings in `LockedPackage.requires`, including
+version bounds and markers for extras. If the lock omits some of this
+information, implement `LockFile.get_wheel()` to let micropip read the
+matching wheel. The runtime still installs the package through `load()`.
+
+### Custom Pyodide distributions
+
+Micropip bundles dependency information for known Pyodide wheels. If you
+build your own distribution, you can supply it in each lock entry’s
+`tool.micropip` table to avoid a download during resolution.
+
+Use `file_name` and `sha256` from the wheel you serve. Micropip ignores
+the table if either differs from the lock entry. Set `metadata` to the
+wheel’s UTF-8 `METADATA` text. You can keep just the `Requires-Dist`,
+`Provides-Extra` and `Requires-Python` headers, including continuation lines.
+Only use lock files from trusted sources.
+
 ## Resolving and installing separately
 
 {any}`micropip.Client.install` is {any}`micropip.Client.resolve` followed by
@@ -169,26 +186,39 @@ async for result in client.install_resolution(resolution):
 
 `resolution.requested_by` maps each package to install (by canonicalized name) to
 the top-level requirements, as written, that pulled it in.
-`resolution.unsatisfied` lists requirements that conflict with the version
-selected for another requirement (micropip keeps the first one and warns); check
-it to fail on conflicts instead. Wheels are downloaded
-by `install_resolution()`; `resolve()` only fetches their metadata when the index
-provides it.
+
+With `keep_going=True`, `resolve()` keeps the earliest requests that work
+together and lists failures in `resolution.failed`. You can install this
+partial plan with `install_resolution()`. Calling `install()` directly raises
+if any request failed.
+
+When the index serves separate wheel metadata, `resolve()` uses it to check
+dependencies. Otherwise it downloads the wheel and keeps it for installation.
 
 ## Replacing the resolver or the installer
 
-Pass `resolver` or `installer` to {any}`micropip.Client`. To change one step,
-subclass {any}`micropip.resolver.Resolver` or
-{any}`micropip.installer.Installer`:
+The default resolver is {any}`micropip.nab.NabResolver`. To keep the first
+version selected and inspect conflicts in `resolution.unsatisfied`, pass
+the earlier resolver to {any}`micropip.Client`.
 
 ```python
 from micropip.resolver import Resolver
 
+legacy = micropip.Client(resolver=Resolver)
+```
 
-class LoggingResolver(Resolver):
-    async def query_package(self, name, index_urls=None):
-        print(f"Looking up {name}")
-        return await super().query_package(name, index_urls)
+To change where micropip looks for packages, supply a
+{any}`micropip.sources.Source`. To customize how the default resolver
+downloads wheels, subclass it.
+
+```python
+from micropip.nab import NabResolver
+
+
+class LoggingResolver(NabResolver):
+    async def download_wheel(self, wheel):
+        print(f"Downloading {wheel.filename}")
+        await super().download_wheel(wheel)
 
 
 client = micropip.Client(resolver=LoggingResolver)
@@ -211,8 +241,8 @@ class MyClient(micropip.Client):
     resolver = staticmethod(functools.partial(MyResolver, setting="..."))
 ```
 
-A different resolver only needs the same contract: the factory is called
-with `(compat_layer, request)`, where `request` is a
-{any}`micropip.resolution.ResolveRequest`, and its `async resolve()` returns a
-{any}`micropip.resolution.Resolution`. The request includes the installed
-packages, so the resolver doesn't need to read the environment.
+A resolver factory receives a {any}`micropip.resolution.ResolveRequest`
+with a lazy mapping of installed versions. It returns an object whose
+`async resolve()` method returns a {any}`micropip.resolution.Resolution`.
+If you supply your own version mapping, micropip uses it as a snapshot
+and skips reading installed dependencies from the current interpreter.

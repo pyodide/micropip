@@ -39,7 +39,7 @@ repos:
     rev: "v2.4.3"
     hooks:
       - id: codespell
-        args: ["-L", "te,slowy,aray,ba,nd,classs,crate,feld,lits"]
+        args: ["-L", "te,slowy,aray,ba,nd,classs,crate,feld,lits,astroid"]
 
 ci:
   autoupdate_schedule: "quarterly"

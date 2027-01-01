@@ -1,29 +1,35 @@
 import builtins
 import importlib
 import importlib.metadata
-from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from importlib.metadata import Distribution
 from pathlib import Path
 from typing import (  # noqa: UP035 List import is necessary due to the `list` method
     List,
+    Protocol,
 )
 
 from . import _mock_package, package_index
 from ._compat import CompatibilityLayer, FetchOptions, get_default_compatibility_layer
-from ._vendored.packaging.src.packaging.utils import canonicalize_name
+from ._installed import DEFAULT_CHANNEL, InstalledPackages, installed_metadata
 from .constants import FAQ_URLS
 from .installer import Installer
 from .logging import indent_log, setup_logging
+from .nab import NabResolver
 from .package import PackageDict, PackageMetadata
 from .resolution import InstallResult, Resolution, ResolveRequest
-from .resolver import Resolver
 from .sources import Source
 
-ResolverFactory = Callable[[CompatibilityLayer, ResolveRequest], Resolver]
+
+class _Resolver(Protocol):
+    async def resolve(self) -> Resolution: ...
+
+
+ResolverFactory = Callable[[CompatibilityLayer, ResolveRequest], _Resolver]
 """
 Creates the resolver for a request: called as ``factory(compat_layer, request)``.
-A :py:class:`~micropip.resolver.Resolver` subclass is a resolver factory.
+The object it returns needs an asynchronous ``resolve()`` method.
 """
 
 InstallerFactory = Callable[[CompatibilityLayer], Installer]
@@ -59,7 +65,7 @@ class Client:
 
     To replace how packages are resolved and installed, pass ``resolver`` and
     ``installer`` (or set the attributes). They are factories: a
-    :py:class:`~micropip.resolver.Resolver` or
+    :py:class:`~micropip.nab.NabResolver` or
     :py:class:`~micropip.installer.Installer` subclass, or any callable with
     the same arguments, e.g. to pass settings with :py:func:`functools.partial`:
 
@@ -68,10 +74,10 @@ class Client:
         client = micropip.Client(resolver=functools.partial(MyResolver, setting=...))
     """
 
-    resolver: ResolverFactory = Resolver
+    resolver: ResolverFactory = NabResolver
     """
     Creates the resolver for each request, as ``resolver(compat_layer, request)``.
-    See :py:class:`~micropip.resolver.Resolver`.
+    The default is :py:class:`~micropip.nab.NabResolver`.
     """
 
     installer: InstallerFactory = Installer
@@ -172,15 +178,10 @@ class Client:
 
         keep_going:
 
-            This parameter decides the behavior of the micropip when it encounters a
-            Python package without a pure Python wheel while doing dependency
-            resolution:
-
-            - If ``False``, an error will be raised on first package with a missing \
-            wheel.
-
-            - If ``True``, the micropip will keep going after the first error, and \
-            report a list of errors at the end.
+            If True, collect missing dependencies and conflicting requests
+            before raising. To install a partial result, call
+            :py:meth:`~micropip.Client.resolve` and
+            :py:meth:`~micropip.Client.install_resolution` separately.
 
         deps:
 
@@ -198,7 +199,8 @@ class Client:
         pre:
 
             If ``True``, include pre-release and development versions. By default,
-            micropip only finds stable versions.
+            prefer stable versions unless a requirement allows pre-releases
+            explicitly or no compatible stable version is available.
 
         index_urls:
 
@@ -275,12 +277,10 @@ class Client:
             )
 
             if resolution.failed:
-                failed_requirements = ", ".join(
-                    [f"'{req}'" for req in resolution.failed]
-                )
+                failed = ", ".join(f"'{req}'" for req in resolution.failed)
                 raise ValueError(
-                    f"Can't find a pure Python 3 wheel for: {failed_requirements}\n"
-                    f"See: {FAQ_URLS['cant_find_wheel']}\n"
+                    f"Could not resolve {failed}. Check for conflicting requirements.\n"
+                    f"For help with missing wheels, see {FAQ_URLS['cant_find_wheel']}"
                 )
 
             async with aclosing(
@@ -312,8 +312,9 @@ class Client:
         in :py:attr:`Resolution.failed <micropip.resolution.Resolution.failed>`
         instead of raising, and the other packages can still be installed.
 
-        Only metadata is fetched while resolving when the index provides it
-        (PEP 658); wheels are downloaded by :py:meth:`install_resolution`.
+        The default resolver can try several versions before it finds a
+        compatible set. When the index provides separate metadata (PEP 658),
+        it defers downloading wheels to :py:meth:`install_resolution`.
 
         Examples
         --------
@@ -337,6 +338,7 @@ class Client:
             if isinstance(requirements, str):
                 requirements = [requirements]
 
+            compat = self.compat_layer
             request = ResolveRequest(
                 requirements=requirements,
                 index_urls=index_urls,
@@ -347,9 +349,9 @@ class Client:
                 reinstall=reinstall,
                 fetch_options=FetchOptions(credentials=credentials),
                 verbose=verbose,
-                installed=InstalledPackages(),
+                installed=InstalledPackages(compat),
             )
-            return await self.resolver(self.compat_layer, request).resolve()
+            return await self.resolver(compat, request).resolve()
 
     async def install_resolution(
         self, resolution: Resolution, *, verbose: bool | int | None = None
@@ -435,14 +437,14 @@ class Client:
         # Add packages that are loaded through pyodide.loadPackage
         packages = PackageDict()
         for dist in importlib.metadata.distributions():
-            name = dist.name
-            version = dist.version
             source = dist.read_text("PYODIDE_SOURCE")
             if source is None:
                 # source is None if PYODIDE_SOURCE does not exist. In this case the
                 # wheel was installed manually, not via `pyodide.loadPackage` or
                 # `micropip`.
                 continue
+
+            name, version, _ = installed_metadata(dist)
             packages[name] = PackageMetadata(
                 name=name,
                 version=version,
@@ -458,7 +460,7 @@ class Client:
             if locked_package is not None:
                 version = locked_package.version
                 source_ = "pyodide"
-                if pkg_source != "default channel":
+                if pkg_source != DEFAULT_CHANNEL:
                     # Pyodide package loaded from a custom URL
                     source_ = pkg_source
             else:
@@ -469,16 +471,17 @@ class Client:
         return packages
 
     def freeze(self) -> str:
-        """Produce a json string which can be used as the contents of the
-        ``pyodide-lock.json`` lock file.
+        """Return a JSON lock file for the current environment.
 
-        If you later load Pyodide with this lock file, you can use
-        :js:func:`pyodide.loadPackage` to load packages that were loaded with :py:mod:`micropip`
-        this time. Loading packages with :js:func:`~pyodide.loadPackage` is much faster
-        and you will always get consistent versions of all your dependencies.
+        Save the result as ``pyodide-lock.json`` and pass its URL to
+        :js:func:`~globalThis.loadPyodide` as ``lockFileURL``. Then
+        :js:func:`pyodide.loadPackage` can load the selected wheels directly
+        without resolving their dependencies again.
 
-        You can use your custom lock file by passing an appropriate url to the
-        ``lockFileURL`` of :js:func:`~globalThis.loadPyodide`.
+        The lock preserves circular dependencies. On Pyodide 0.29.5 and
+        314.0.8, ``loadPackage`` can wait indefinitely for packages that
+        depend on each other. If that happens, start a fresh runtime and
+        pass the original requirements to :py:meth:`install`.
 
         The output format is that of the compatibility layer's
         :py:class:`~micropip.compat.LockFile`. Raises ``RuntimeError`` if the
@@ -683,60 +686,6 @@ class Client:
 
 # The name used before Client was made public.
 PackageManager = Client
-
-
-class InstalledPackages(Mapping[str, str]):
-    """
-    The installed packages, as canonicalized name to version, read lazily.
-
-    Looking up a name costs one ``importlib.metadata.version()`` call (cached),
-    like resolvers used to do for each requirement. Only iterating (e.g. a
-    resolver that needs every installed version up front) scans all installed
-    distributions. If a package is installed more than once on ``sys.path``, the
-    first one wins, like ``importlib.metadata.version()``.
-    """
-
-    def __init__(self) -> None:
-        self._versions: dict[str, str | None] = {}
-        self._all: dict[str, str] | None = None
-
-    # pyrefly: ignore[bad-override]
-    def get(self, name: str, default: str | None = None) -> str | None:
-        if self._all is not None:
-            return self._all.get(name, default)
-        if name not in self._versions:
-            try:
-                self._versions[name] = importlib.metadata.version(name)
-            except importlib.metadata.PackageNotFoundError:
-                self._versions[name] = None
-        version = self._versions[name]
-        return default if version is None else version
-
-    def __getitem__(self, name: str) -> str:
-        version = self.get(name)
-        if version is None:
-            raise KeyError(name)
-        return version
-
-    def __contains__(self, name: object) -> bool:
-        return isinstance(name, str) and self.get(name) is not None
-
-    def _scan(self) -> dict[str, str]:
-        if self._all is None:
-            installed: dict[str, str] = {}
-            for dist in importlib.metadata.distributions():
-                metadata = dist.metadata  # parsed once per distribution
-                name = metadata["Name"]
-                if name:
-                    installed.setdefault(canonicalize_name(name), metadata["Version"])
-            self._all = installed
-        return self._all
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._scan())
-
-    def __len__(self) -> int:
-        return len(self._scan())
 
 
 def search_installed_packages(

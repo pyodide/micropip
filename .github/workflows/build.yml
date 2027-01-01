@@ -1,0 +1,33 @@
+name: build
+
+on: [workflow_call]
+
+permissions:
+  contents: read
+
+env:
+  FORCE_COLOR: 3
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: 3.13
+
+      # Build the wheel from the sdist to catch missing vendored files.
+      - name: Build package distributions
+        run: pipx run build
+
+      - name: Store the distribution packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: python-package-distributions
+          path: dist/
+          if-no-files-found: error

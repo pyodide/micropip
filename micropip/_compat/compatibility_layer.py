@@ -3,6 +3,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..wheelinfo import WheelInfo
+
 
 @dataclass
 class FetchOptions:
@@ -83,6 +85,15 @@ class LockFile(ABC):
     @abstractmethod
     def get(self, name: str) -> LockedPackage | None:
         """Return the package ``name`` (a canonicalized name), or ``None`` if it is not in the lock file."""
+
+    def get_wheel(self, name: str) -> WheelInfo | None:
+        """Return the locked wheel when the resolver needs more metadata.
+
+        A lock that already lists its optional dependencies can leave this
+        method unimplemented. The resolver fetches the file through the
+        compatibility layer. Installation still goes through ``load``.
+        """
+        return None
 
     @abstractmethod
     async def load(self, names: list[str]) -> list[str]:

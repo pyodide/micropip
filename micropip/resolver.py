@@ -1,15 +1,16 @@
 import asyncio
-import importlib.metadata
 import logging
 import warnings
+from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import replace
-from importlib.metadata import PackageNotFoundError
+from typing import cast, override
 from urllib.parse import urlparse
 
 from . import package_index
 from ._compat import CompatibilityLayer, FetchResponse
+from ._installed import InstalledPackages
 from ._utils import (
     check_compatible,
     constrain_requirement,
@@ -24,9 +25,9 @@ from ._vendored.packaging.src.packaging.utils import canonicalize_name
 from ._vendored.packaging.src.packaging.version import Version
 from .constants import FAQ_URLS, YANKED_WARNING_MESSAGE
 from .package import PackageMetadata
-from .package_index import ProjectInfo
+from .package_index import IndexResponse, ProjectInfo, ProjectPage
 from .resolution import Resolution, ResolveRequest, UnsatisfiedRequirement
-from .sources import LockFileSource, Source, ordered_sources, to_source
+from .sources import IndexSource, LockFileSource, Source, ordered_sources, to_source
 from .wheelinfo import WheelInfo
 
 logger = logging.getLogger("micropip")
@@ -34,8 +35,29 @@ logger = logging.getLogger("micropip")
 _VCS_URL_PREFIXES = ("git+", "hg+", "svn+", "bzr+")
 
 
-def _looks_like_vcs_url(req: str) -> bool:
-    return req.startswith(_VCS_URL_PREFIXES)
+def parse_requirement(text: str) -> Requirement | None:
+    """Parse a named requirement, returning None for a bare wheel URL."""
+    if text.startswith(_VCS_URL_PREFIXES):
+        raise ValueError(
+            f"Cannot install {text!r}: micropip only installs prebuilt wheels "
+            "and does not support installing from a VCS URL "
+            "(git+, hg+, svn+, bzr+). Provide a URL pointing to a wheel "
+            "or a package name available on a configured index."
+        )
+
+    try:
+        req = Requirement(text)
+    except InvalidRequirement:
+        if urlparse(text).path.endswith(".whl"):
+            return None
+
+        raise
+
+    # A relative wheel filename is also a valid project name.
+    if req.name.endswith(".whl") and req.name == text.strip():
+        return None
+
+    return req
 
 
 def _is_lockfile_entry(entry: "str | Source") -> bool:
@@ -52,12 +74,135 @@ _current_root: ContextVar[str | None] = ContextVar("_current_root", default=None
 _current_parent: ContextVar[str | None] = ContextVar("_current_parent", default=None)
 
 
-class Resolver:
+class BaseResolver(ABC):
+    """Request settings and download hooks shared by micropip's resolvers."""
+
+    def __init__(
+        self,
+        compat_layer: CompatibilityLayer,
+        request: ResolveRequest | None = None,
+    ) -> None:
+        if request is None:
+            request = ResolveRequest()
+
+        self.compat_layer = compat_layer
+        self.request = request
+
+        self.installed = (
+            InstalledPackages(compat_layer)
+            if request.installed is None
+            else request.installed
+        )
+
+        # Packaging returns a fresh, string-valued TypedDict. The legacy
+        # resolver can add an extra without mutating the caller's environment.
+        self.ctx = (
+            cast(dict[str, str], default_environment())
+            if request.environment is None
+            else request.environment.copy()
+        )
+        self.constrained_reqs, messages = validate_constraints(
+            self.request.constraints, self.ctx
+        )
+
+        if self.request.verbose and messages:
+            for constraint, msg in messages.items():
+                logger.info("Resolver: constraint %s discarded: %s", constraint, msg)
+
+    @abstractmethod
+    async def resolve(self) -> Resolution:
+        """Build an installation plan for this request."""
+
+    def installed_version(self, name: str) -> str | None:
+        """The installed version of ``name`` (a canonicalized name), if any."""
+        return self.installed.get(name)
+
+    async def find_project(
+        self, name: str, sources: Iterable[Source]
+    ) -> ProjectPage | IndexResponse | None:
+        """Use the first source in a group that lists the project."""
+        page: ProjectPage | IndexResponse | None
+        for source in sources:
+            # Only the standard index can defer parsing until the resolver
+            # knows which files it needs. Subclasses can supply their own pages.
+            if type(source) is IndexSource:
+                page = await source.fetch_project(name, self.fetch)
+            else:
+                page = await source.get_project(name, self.fetch)
+
+            if page is not None:
+                return page
+
+            logger.debug(
+                "Package %r not found in %r, trying the next source.", name, source
+            )
+
+        return None
+
+    async def fetch(
+        self, url: str, headers: dict[str, str] | None = None
+    ) -> FetchResponse:
+        """
+        Fetch ``url`` through the compatibility layer with ``request.fetch_options``.
+
+        Headers in ``request.fetch_options`` take precedence over ``headers``.
+        Passed to :py:meth:`~micropip.sources.Source.get_project`.
+        """
+        options = replace(
+            self.request.fetch_options,
+            headers={**(headers or {}), **self.request.fetch_options.headers},
+        )
+        return await self.compat_layer.fetch(url, options)
+
+    async def download_wheel(self, wheel: WheelInfo) -> None:
+        """Download ``wheel`` (and its metadata, if not downloaded yet)."""
+        if wheel.downloaded:
+            return
+
+        logger.info("  Downloading %s", wheel.filename)
+        try:
+            data = await self.fetch_bytes(wheel.url, wheel)
+        except FileNotFoundError:
+            if wheel.fallback_url is None:
+                raise
+
+            data = await self.fetch_bytes(wheel.fallback_url, wheel)
+
+        wheel.set_data(data)
+
+    async def download_wheel_metadata(self, wheel: WheelInfo) -> None:
+        """Download the metadata of ``wheel`` separately (PEP 658), if the index provides it."""
+        if not wheel.pep658_metadata_available():
+            return
+
+        wheel.set_pep658_metadata(await self.fetch_bytes(wheel.metadata_url, wheel))
+
+    async def try_metadata(self, wheel: WheelInfo) -> bool:
+        """Try separate metadata before downloading a wheel. Checksum errors propagate."""
+        if not wheel.pep658_metadata_available():
+            return False
+
+        try:
+            await self.download_wheel_metadata(wheel)
+        except (OSError, ValueError) as error:
+            # The compatibility layer reports CORS failures as ValueError.
+            logger.debug("Could not fetch metadata for %s: %r", wheel.filename, error)
+            return False
+
+        return True
+
+    async def fetch_bytes(self, url: str, wheel: WheelInfo) -> bytes:
+        """Fetch ``url``, a file that belongs to ``wheel``."""
+        response = await self.compat_layer.fetch(url, self.request.fetch_options)
+        return response.content
+
+
+class Resolver(BaseResolver):
     """
-    Resolver finds the wheels and lock file packages that satisfy a
-    :py:class:`~micropip.resolution.ResolveRequest`. It fetches wheel metadata
-    (or the wheel itself, when the index doesn't provide metadata separately);
-    wheels are downloaded when they are installed.
+    The earlier resolver keeps the first version it selects for each package.
+    It warns about conflicting requirements and records them in
+    :py:attr:`~micropip.resolution.Resolution.unsatisfied`. The default
+    :py:class:`~micropip.nab.NabResolver` tries other versions instead.
 
     A resolver is created for each request, and :meth:`resolve` is called once::
 
@@ -70,8 +215,9 @@ class Resolver:
 
     All access to the network goes through ``compat_layer``. Subclasses can
     override methods such as :meth:`query_package`, :meth:`find_wheel`,
-    :meth:`download_wheel` or :meth:`fetch_bytes` to customize how packages are
-    found and fetched.
+    :meth:`~micropip.resolver.BaseResolver.download_wheel` or
+    :meth:`~micropip.resolver.BaseResolver.fetch_bytes` to customize how
+    packages are found and fetched.
     """
 
     def __init__(
@@ -79,20 +225,8 @@ class Resolver:
         compat_layer: CompatibilityLayer,
         request: ResolveRequest | None = None,
     ) -> None:
-        if request is None:
-            request = ResolveRequest()
-        self.compat_layer = compat_layer
-        self.request = request
+        super().__init__(compat_layer, request)
 
-        # Environment markers to evaluate requirements with. A copy, since
-        # evaluating markers with extras updates it.
-        self.ctx: dict[str, str] = dict(  # pyrefly: ignore[bad-assignment]
-            request.environment
-            if request.environment is not None
-            else default_environment()
-        )
-
-        # State, filled while resolving
         self.ctx_extras: list[dict[str, str]] = []
         self.locked: dict[str, PackageMetadata] = {}
         self.wheels: list[WheelInfo] = []
@@ -101,14 +235,7 @@ class Resolver:
         self.requested_by: dict[str, list[str]] = {}
         self.unsatisfied: list[UnsatisfiedRequirement] = []
 
-        self.constrained_reqs, messages = validate_constraints(
-            self.request.constraints, self.ctx
-        )
-
-        if self.request.verbose and messages:
-            for constraint, msg in messages.items():
-                logger.info("Resolver: constraint %s discarded: %s", constraint, msg)
-
+    @override
     async def resolve(self) -> Resolution:
         """
         Resolve the requirements of the request.
@@ -169,31 +296,13 @@ class Resolver:
         if isinstance(req, Requirement):
             return await self.add_requirement_inner(req)
 
-        if isinstance(req, str) and _looks_like_vcs_url(req):
-            raise ValueError(
-                f"Cannot install {req!r}: micropip only installs prebuilt wheels "
-                "and does not support installing from a VCS URL "
-                "(git+, hg+, svn+, bzr+). Provide a URL pointing to a wheel "
-                "or a package name available on a configured index."
-            )
+        parsed = parse_requirement(req)
+        if parsed is None:
+            return await self.add_requirement_from_url(req)
 
-        try:
-            as_req = constrain_requirement(Requirement(req), self.constrained_reqs)
-
-            if as_req.name.endswith(".whl"):
-                # This happens when the requirement is passed as a relative URL:
-                # For instance, micropip.install("pkg-1.0.0-py3-none-any.whl")
-                # packaging cannot distinguish this is a relative URL or a very weird wheel name ... sigh ...
-                # But we want to treat it as a custom download location.
-                return await self.add_requirement_from_url(req)
-
-            return await self.add_requirement_inner(as_req)
-        except InvalidRequirement:
-            if not urlparse(req).path.endswith(".whl"):
-                raise
-
-        # custom download location, for instance, micropip.install("https://example.com/pkg-1.0.0-py3-none-any.whl")
-        return await self.add_requirement_from_url(req)
+        await self.add_requirement_inner(
+            constrain_requirement(parsed, self.constrained_reqs)
+        )
 
     async def add_requirement_from_url(
         self, req: str, extras: set[str] | None = None
@@ -243,7 +352,7 @@ class Resolver:
                 self._record_unsatisfied(req, ver)
             return True, ver
 
-        installed = self._installed_version(req.name)
+        installed = self.installed_version(req.name)
 
         if not installed:
             return False, ""
@@ -290,15 +399,6 @@ class Resolver:
         )
         if conflict not in self.unsatisfied:
             self.unsatisfied.append(conflict)
-
-    def _installed_version(self, name: str) -> str | None:
-        """The installed version of ``name`` (a canonicalized name), if any."""
-        if self.request.installed is not None:
-            return self.request.installed.get(name)
-        try:
-            return importlib.metadata.version(name)
-        except PackageNotFoundError:
-            return None
 
     async def add_requirement_inner(
         self,
@@ -512,20 +612,7 @@ class Resolver:
         logger.info("Collecting %s%s", wheel.name, specifier)
 
         if self.request.deps:
-            metadata_fetched = False
-            if wheel.pep658_metadata_available():
-                try:
-                    await self.download_wheel_metadata(wheel)
-                    metadata_fetched = True
-                except (OSError, ValueError) as e:
-                    # The compatibility layer raises ValueError for most fetch
-                    # errors (with a hint about CORS). Fall back to the wheel.
-                    logger.debug(
-                        "Couldn't fetch the metadata of %s, downloading the wheel: %r",
-                        wheel.filename,
-                        e,
-                    )
-            if not metadata_fetched:
+            if not await self.try_metadata(wheel):
                 await self.download_wheel(wheel)
 
             await self.gather_requirements(wheel.requires(extras), normalized_name)
@@ -548,16 +635,13 @@ class Resolver:
         if isinstance(index_urls, str):
             index_urls = [index_urls]
 
-        for entry in index_urls:
-            if _is_lockfile_entry(entry):
-                continue
-            source = to_source(entry)
-            page = await source.get_project(name, self.fetch)
-            if page is None:
-                logger.debug(
-                    "Package %r not found in %r, trying the next source.", name, source
-                )
-                continue
+        sources = (
+            to_source(entry) for entry in index_urls if not _is_lockfile_entry(entry)
+        )
+        page = await self.find_project(name, sources)
+        if isinstance(page, IndexResponse):
+            page = page.project_page()
+        if page is not None:
             return ProjectInfo.from_project_page(page)
 
         raise ValueError(
@@ -566,44 +650,9 @@ class Resolver:
             "and correctly specified index_urls (if you changed them)."
         )
 
-    async def fetch(
-        self, url: str, headers: dict[str, str] | None = None
-    ) -> FetchResponse:
-        """
-        Fetch ``url`` through the compatibility layer with ``request.fetch_options``.
-
-        ``headers`` are added to the request; headers in ``request.fetch_options``
-        take precedence. Passed to :py:meth:`~micropip.sources.Source.get_project`.
-        """
-        options = replace(
-            self.request.fetch_options,
-            headers={**(headers or {}), **self.request.fetch_options.headers},
-        )
-        return await self.compat_layer.fetch(url, options)
-
     def find_wheel(self, metadata: ProjectInfo, req: Requirement) -> WheelInfo:
         """Select the wheel to install for ``req`` from the project ``metadata``."""
         return find_wheel(metadata, req)
-
-    async def download_wheel(self, wheel: WheelInfo) -> None:
-        """Download ``wheel`` (and its metadata, if not downloaded yet)."""
-        if wheel.downloaded:
-            return
-
-        logger.info("  Downloading %s", wheel.filename)
-        wheel.set_data(await self.fetch_bytes(wheel.url, wheel))
-
-    async def download_wheel_metadata(self, wheel: WheelInfo) -> None:
-        """Download the metadata of ``wheel`` separately (PEP 658), if the index provides it."""
-        if not wheel.pep658_metadata_available():
-            return
-
-        wheel.set_pep658_metadata(await self.fetch_bytes(wheel.metadata_url, wheel))
-
-    async def fetch_bytes(self, url: str, wheel: WheelInfo) -> bytes:
-        """Fetch ``url``, a file that belongs to ``wheel``."""
-        response = await self.compat_layer.fetch(url, self.request.fetch_options)
-        return response.content
 
 
 def find_wheel(metadata: ProjectInfo, req: Requirement) -> WheelInfo:

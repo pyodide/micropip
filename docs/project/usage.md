@@ -16,21 +16,11 @@ if they have a pure Python wheel. Check if this is the case by trying `micropip.
 
 2. Python packages that contain C-extensions
 
-If a package has C-extensions (or any other compiled codes like Rust),
-it will not have a pure Python wheel on PyPI.
-
-Trying to install such a package with {any}`micropip.install` will result in an error like:
-
-```
-ValueError: Can't find a pure Python 3 wheel for 'tensorflow'.
-See: https://pyodide.org/en/stable/usage/faq.html#micropip-can-t-find-a-pure-python-wheel
-You can use `await micropip.install(..., keep_going=True)` to get a list of all packages with missing wheels.
-```
-
-To install such a package, you need to first build a Python wheels for WASM/Emscripten for it.
-
-Note that pyodide provides several commonly used packages with pre-built wheels.
-Those packages can be installed with `micropip.install("package-name")`.
+Packages with compiled code need a compatible WebAssembly wheel. Pyodide
+provides many of these packages in its runtime lock. Some projects also
+publish compatible wheels on package indexes. If a dependency has no
+compatible wheel, micropip can try another release of the package that
+requires it.
 
 ```{note}
 You can find a list of packages with pre-built wheels in the
@@ -65,13 +55,20 @@ await micropip.install("emfs://.../package.whl")
 
 ## Advanced usage
 
-You can pass multiple packages to `micropip.install`:
+Pass related requirements in one call. If the first choices conflict,
+micropip tries other compatible wheels and versions. If no combination
+works, it raises `ValueError` before installing anything.
 
 ```python
 await micropip.install(["pkg1", "pkg2"])
 ```
 
-A dependency can be refined as per the [PEP-508] spec:
+Micropip also checks the dependencies of installed packages in the request.
+For example, if a notebook preloads `ipywidgets` without its dependencies,
+`await micropip.install("ipywidgets")` can install the missing packages.
+Installed versions stay fixed unless you pass `reinstall=True`.
+
+Use [PEP 508][pep-508] to request a version, URL or extra.
 
 [pep-508]: https://peps.python.org/pep-0508
 
@@ -118,22 +115,36 @@ micropip.set_index_urls(["https://example.com/simple", "PYODIDE"])
 
 If `"PYODIDE"` is not in the list, the lock file is searched first when the index
 URLs are left at the default, and after the given index URLs otherwise.
+To request a newer version than Pyodide supplies, specify a lower bound
+in the requirement or a constraint.
+
+If a custom index has only withdrawn releases or pre-releases, micropip
+prefers a compatible stable version from the lock. Use `pre=True` or name
+a pre-release explicitly to allow it alongside stable versions.
 
 ### Disabling dependency resolution
 
-micropip does dependency resolution by default, but you can disable it,
-this is useful if you want to install a package that has a dependency
-which is not a pure Python package, but it is not mandatory for your use case:
+Pass `deps=False` to install only the requested packages. This can be useful
+if a dependency has no compatible wheel and you can use the package without it.
 
 ```python
 await micropip.install("pkg", deps=False)
 ```
 
+### Installing a wheel by URL
+
+For both a bare wheel URL and `name @ URL`, the default resolver checks
+the version in the filename against other requirements and the installed
+package, even with `deps=False`. It keeps a matching installation.
+To replace a different version, pass `reinstall=True`.
+
+If a wheel declares a dependency by URL, include that URL explicitly in
+a requirement or constraint.
+
 ### Constraining indirect dependencies
 
-Dependency resolution can be further customized with optional `constraints`:
-these modify both _direct_ and _indirect_ dependency resolutions, while direct URLs
-in either a requirement or constraint will bypass any other specifiers.
+Use `constraints` to restrict direct and indirect dependencies without
+adding packages.
 
 As described in the [`pip` documentation][pip-constraints], each constraint:
 
@@ -171,7 +182,6 @@ Over-constrained requirements will fail to resolve, leaving the environment unmo
 
 ```python
 await micropip.install("pkg ==1", constraints=["pkg ==2"])
-# ValueError: Can't find a pure Python 3 wheel for 'pkg==1,==2'.
 ```
 
 ### Setting default constraints
