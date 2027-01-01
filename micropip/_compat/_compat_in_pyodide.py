@@ -1,21 +1,15 @@
-import json
 import logging
 from collections.abc import Iterator
-from functools import cache
-from importlib.resources import files
 from pathlib import Path
 from typing import Any, override
-from urllib.parse import quote, unquote, urljoin, urlparse, urlunsplit
+from urllib.parse import unquote, urljoin, urlparse
 
 from pyodide.ffi import JsException, create_proxy, to_js
 from pyodide.http import pyfetch
 
-from .._vendored.packaging.src.packaging.utils import (
-    InvalidWheelFilename,
-    canonicalize_name,
-)
+from .._vendored.packaging.src.packaging.utils import canonicalize_name
 from ..wheelinfo import WheelInfo
-from ._pyodide_lock import freeze_lockfile
+from ._pyodide_lock import freeze_lockfile, locked_package, locked_wheel
 from .compatibility_layer import (
     CompatibilityLayer,
     FetchOptions,
@@ -45,20 +39,6 @@ _message_callback = create_proxy(logger.info)
 _error_callback = create_proxy(logger.warning)
 
 
-@cache
-def _runtime_data(resource: str) -> dict[str, list[str]]:
-    return json.loads(files(__package__).joinpath(resource).read_bytes())
-
-
-def _wheel_data(resource: str, filename: str, digest: str) -> list[str] | None:
-    # A different build of the same release can have different dependencies.
-    record = _runtime_data(resource).get(digest)
-    if record and record[0] == filename:
-        return record[1:]
-
-    return None
-
-
 class PyodideLockFile(LockFile):
     """
     The ``pyodide-lock.json`` that Pyodide was loaded with.
@@ -75,35 +55,14 @@ class PyodideLockFile(LockFile):
 
     def __iter__(self) -> Iterator[LockedPackage]:
         for name, package in self.packages.items():
-            yield self._locked_package(name, package)
+            yield locked_package(name, package)
 
     def get(self, name: str) -> LockedPackage | None:
         package = self.packages.get(name)
         if package is None:
             return None
-        return self._locked_package(name, package)
 
-    @staticmethod
-    def _locked_package(name: str, package: dict[str, Any]) -> LockedPackage:
-        requires = list(package.get("depends", []))
-
-        filename = package.get("file_name", "")
-        if "/" in filename:
-            # freeze() expands relative filenames into absolute URLs.
-            filename = unquote(urlparse(filename).path.rsplit("/", 1)[-1])
-
-        # Pyodide can supply a dependency without listing it under this package.
-        missing = _wheel_data(
-            "pyodide-dependencies.json",
-            filename,
-            package.get("sha256", ""),
-        )
-        if missing is not None:
-            requires.extend(missing)
-
-        return LockedPackage(
-            name=name, version=str(package["version"]), requires=requires
-        )
+        return locked_package(name, package)
 
     @override
     def get_wheel(self, name: str) -> WheelInfo | None:
@@ -111,48 +70,15 @@ class PyodideLockFile(LockFile):
         if package is None:
             return None
 
-        base = self.base_url or ""
-        filename = package["file_name"]
-
-        if (base or filename).startswith("/") and not urlparse(filename).scheme:
-            # Quote the whole Node path so '#' and '?' stay in the directory name.
-            # Path.as_uri() would load urllib.request on Python 3.14.
-            path = Path(base) / filename
-            url = urlunsplit(("file", "", quote(str(path)), "", ""))
-        else:
-            url = urljoin(base, filename)
-
-        try:
-            wheel = WheelInfo.from_url(url)
-        except InvalidWheelFilename:
-            # A runtime resource may use a URL without a wheel filename.
+        wheel = locked_wheel(package, self.base_url)
+        if wheel is None:
             return None
 
-        wheel.sha256 = package["sha256"]
-
         # In Node, loadPackage checks the local package cache before the CDN.
-        if wheel.parsed_url.scheme == "file" and filename == wheel.filename:
+        if wheel.parsed_url.scheme == "file" and package["file_name"] == wheel.filename:
             cdn = pyodide_js._api.config.cdnUrl
             if cdn:
                 wheel.fallback_url = urljoin(cdn, wheel.filename)
-
-        # A self-hosted runtime can provide metadata for its own patched wheels.
-        tools = package.get("tool")
-        record = tools.get("micropip") if isinstance(tools, dict) else None
-        if (
-            isinstance(record, dict)
-            and isinstance(record.get("metadata"), str)
-            and bool(wheel.sha256)
-            and record.get("sha256") == wheel.sha256
-            and record.get("file_name") == wheel.filename
-        ):
-            wheel.set_pep658_metadata(record["metadata"].encode())
-        elif wheel.platform_independent and not package.get("depends"):
-            headers = _wheel_data(
-                "pyodide-metadata.json", wheel.filename, package["sha256"]
-            )
-            if headers is not None:
-                wheel.set_pep658_metadata("\n".join(headers).encode())
 
         return wheel
 
@@ -275,11 +201,25 @@ class PyodideCompatibilityLayer(CompatibilityLayer):
     def loaded_packages(self) -> dict[str, str]:
         return loadedPackages.to_py()
 
+    def _loaded_name(self, name: str) -> str:
+        # loadPackage looks up the recipe's original name (e.g. MarkupSafe).
+        # A different key lets it overwrite an installed wheel of that project.
+        key = canonicalize_name(name)
+        if isinstance(self.lockfile, PyodideLockFile):
+            package = self.lockfile.packages.get(key)
+            if package is not None:
+                return package["name"]
+
+        return key
+
     def add_loaded_package(self, name: str, source: str) -> None:
-        setattr(loadedPackages, name, source)
+        setattr(loadedPackages, self._loaded_name(name), source)
 
     def remove_loaded_package(self, name: str) -> bool:
         if not hasattr(loadedPackages, name):
-            return False
+            name = self._loaded_name(name)
+            if not hasattr(loadedPackages, name):
+                return False
+
         delattr(loadedPackages, name)
         return True

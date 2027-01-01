@@ -36,40 +36,33 @@ def test_install_file_protocol_node(selenium_standalone_micropip, request):
         """)
 
 
-def test_install_different_version(selenium_standalone_micropip):
-    selenium = selenium_standalone_micropip
-    selenium.run_js("""
-        await pyodide.runPythonAsync(`
-            import micropip
-            await micropip.install(
-                "https://files.pythonhosted.org/packages/89/06/2c2d3034b4d6bf22f2a4ae546d16925898658a33b4400cfb7e2c1e2871a3/pytz-2020.5-py2.py3-none-any.whl"
-            );
-        `);
-        """)
-    selenium.run_js("""
-        await pyodide.runPythonAsync(`
-            import pytz
-            assert pytz.__version__ == "2020.5"
-        `);
-        """)
+@pytest.fixture
+def pytest_indexes(httpserver, wheel_catalog):
+    # Both supported runtimes have a newer pytest. Serve the older wheel
+    # and its separate metadata locally for version and constraint tests.
+    wheel = wheel_catalog.get("pytest")
+    httpserver.expect_request("/simple/pytest/").respond_with_data(
+        f'<a href="{wheel.url}" data-core-metadata="true">{wheel.filename}</a>',
+        content_type="text/html",
+        headers={"Access-Control-Allow-Origin": "*"},
+    )
+
+    return ["PYODIDE", httpserver.url_for("/simple")]
 
 
-def test_install_different_version2(selenium_standalone_micropip):
-    selenium = selenium_standalone_micropip
-    selenium.run_js("""
-        await pyodide.runPythonAsync(`
-            import micropip
-            await micropip.install(
-                "pytz == 2020.5"
-            );
-        `);
-        """)
-    selenium.run_js("""
-        await pyodide.runPythonAsync(`
-            import pytz
-            assert pytz.__version__ == "2020.5"
-        `);
-        """)
+@pytest.mark.parametrize("direct", [True, False])
+def test_install_different_version(
+    direct, pytest_indexes, wheel_catalog, run_async_py_in_js
+):
+    wheel = wheel_catalog.get("pytest")
+    requirement = wheel.url if direct else f"pytest == {wheel.version}"
+
+    run_async_py_in_js(
+        "import micropip",
+        f"await micropip.install({requirement!r}, index_urls={pytest_indexes!r})",
+        "import pytest",
+        f"assert pytest.__version__ == {wheel.version!r}",
+    )
 
 
 @pytest.mark.parametrize("jinja2", ["jinja2", "Jinja2"])
@@ -85,15 +78,42 @@ def test_install_mixed_case2(selenium_standalone_micropip, jinja2):
         """)
 
 
+def test_runtime_dependency_keeps_index_version(
+    selenium_standalone_micropip, fake_index
+):
+    fake_index.add_pkg_version("markupsafe", "2.1.5")
+
+    @run_in_pyodide
+    async def run(selenium, index):
+        from importlib.metadata import distributions
+
+        import micropip
+
+        # Jinja2 depends on the runtime package registered as MarkupSafe.
+        await micropip.install(
+            ["jinja2", "markupsafe==2.1.5"], index_urls=["PYODIDE", index]
+        )
+
+        assert [d.version for d in distributions(name="markupsafe")] == ["2.1.5"]
+
+        micropip.uninstall("markupsafe")
+        assert "markupsafe" not in micropip.list()
+
+    run(selenium_standalone_micropip, fake_index.url)
+
+
 @pytest.mark.parametrize("set_constraints", [False, True])
 def test_install_constraints(
     set_constraints,
     valid_constraint,
     wheel_catalog,
+    pytest_indexes,
     run_async_py_in_js,
 ):
     constraints = [valid_constraint] if valid_constraint else []
-    run_async_py_in_js("import micropip")
+    run_async_py_in_js(
+        "import micropip", f"micropip.set_index_urls({pytest_indexes!r})"
+    )
 
     if valid_constraint and "emfs:" in valid_constraint:
         url = wheel_catalog.get("pytest").url
@@ -112,7 +132,8 @@ def test_install_constraints(
 
     if constraints and "@" not in valid_constraint:
         run_async_py_in_js(
-            f"await micropip.install('pytest ==7.2.3', {install_args})",
+            # This request would succeed from the runtime without the constraint.
+            f"await micropip.install('pytest>=8', {install_args})",
             error_match="Can't find a pure Python 3 wheel",
         )
 

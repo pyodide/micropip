@@ -59,8 +59,11 @@ jobs:
 
       - name: Install requirements
         shell: bash -l {0}
-        run: |
-          python3 -m pip install -e .[test]
+        run: python3 -m pip install -e '.[test]'
+
+      - name: Check the bundled wheel metadata against this Pyodide release
+        if: matrix.test-config.runtime == 'node'
+        run: python -m tools.pyodide_metadata --check dist
 
       - name: Run tests
         shell: bash -l {0}

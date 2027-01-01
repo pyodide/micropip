@@ -223,8 +223,31 @@ def test_runtime_dependencies_missing_from_lock(selenium_standalone_micropip):
     run(selenium_standalone_micropip)
 
 
+def test_runtime_dependencies_outside_lock(selenium_standalone_micropip, fake_index):
+    fake_index.add_pkg_version("mypy-extensions", "1.1")
+    fake_index.add_pkg_version("pathspec", "1")
+
+    @run_in_pyodide()
+    async def run(selenium, index):
+        import pytest
+
+        import micropip
+
+        client = micropip.Client()
+        with pytest.raises(ValueError, match="mypy-extensions"):
+            await client.resolve("mypy", index_urls=["PYODIDE"])
+
+        plan = await client.resolve("mypy", index_urls=["PYODIDE", index])
+
+        assert "mypy" in {p.name for p in plan.lockfile_packages}
+        assert plan.requested_by["mypy-extensions"] == ["mypy"]
+
+    run(selenium_standalone_micropip, fake_index.url)
+
+
 def test_runtime_metadata_for_locked_extra(selenium_standalone_micropip, fake_index):
     fake_index.add_pkg_version("helper", "1")
+    fake_index.add_pkg_version("base-helper", "1")
 
     @run_in_pyodide()
     async def run(selenium, index):
@@ -241,22 +264,35 @@ def test_runtime_metadata_for_locked_extra(selenium_standalone_micropip, fake_in
         layer = RecordingLayer()
         lock = layer.lockfile
         package = lock.packages["pydantic"]
+        # Model a custom build without a fallback in the bundled metadata.
+        package["sha256"] = "a" * 64
         record = {
             "file_name": package["file_name"],
             "sha256": package["sha256"],
-            "metadata": "Provides-Extra: custom\nRequires-Dist: helper; extra == 'custom'",
+            "metadata": (
+                "Requires-Dist: base-helper>=1\n"
+                "Provides-Extra: custom\nRequires-Dist: helper; extra == 'custom'"
+            ),
         }
         package["tool"] = {"micropip": record}
         client = micropip.Client(compat=layer)
 
+        plain = await client.resolve("pydantic", index_urls=["PYODIDE", index])
+
+        assert [w.name for w in plain.wheels] == ["base-helper"]
+        assert reads == [f"{index}/base-helper/", plain.wheels[0].metadata_url]
+
+        reads.clear()
         plan = await client.resolve("pydantic[custom]", index_urls=["PYODIDE", index])
 
-        assert [w.name for w in plan.wheels] == ["helper"]
+        assert {w.name for w in plan.wheels} == {"base-helper", "helper"}
         assert "pydantic" in {p.name for p in plan.lockfile_packages}
-        assert reads == [f"{index}/helper/", plan.wheels[0].metadata_url]
+        assert len(reads) == 4
+        assert not any(url.endswith(".whl") for url in reads)
 
         record["sha256"] = "0" * 64
         assert not lock.get_wheel("pydantic").has_metadata
+        assert "base-helper>=1" not in lock.get("pydantic").requires
 
         record["sha256"] = package["sha256"]
         record["file_name"] = "other.whl"

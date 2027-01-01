@@ -82,5 +82,12 @@ def test_complete_runtime_dependencies(tmp_path):
 
     headers, missing = collect(tmp_path)
 
-    assert not headers
+    name, *lines = headers[digest]
+    wheel = WheelInfo.from_url(name)
+    wheel.set_pep658_metadata("\n".join(lines).encode())
+
+    assert {
+        req.name
+        for req in wheel.requires({"speed"}, environment={"sys_platform": "emscripten"})
+    } == {"accelerator", "timezone", "via-child"}
     assert missing == {digest: [filename, 'timezone>=2; sys_platform == "emscripten"']}

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Include dependencies omitted from supported Pyodide locks, such as
   `idna` for AnyIO and `tzdata` for pandas.
 - Update the vendored `packaging` from 26.3 to 26.4.
+- Prevent Pyodide from overwriting a pinned wheel when its lock uses
+  different capitalization or separators in the project name.
 
 ## [0.12.0] - 2026/12/02
 

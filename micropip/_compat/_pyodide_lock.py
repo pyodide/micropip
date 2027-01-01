@@ -1,19 +1,122 @@
 """
-micropip.freeze() for Pyodide: write a ``pyodide-lock.json`` that contains the
-packages of the Pyodide lock file and the packages installed with micropip.
+Read wheel metadata and freeze installed packages for a Pyodide lock file.
 """
 
 import importlib.metadata
 import json
 from collections.abc import Iterator
 from copy import deepcopy
+from functools import cache
 from importlib.metadata import Distribution
+from pathlib import Path
+from pkgutil import get_data
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, unquote, urljoin, urlparse, urlunsplit
 
 from .._utils import get_dist_info
 from .._vendored.packaging.src.packaging.requirements import Requirement
-from .._vendored.packaging.src.packaging.utils import canonicalize_name
+from .._vendored.packaging.src.packaging.utils import (
+    InvalidWheelFilename,
+    canonicalize_name,
+)
+from ..metadata import WheelHeaders
+from ..wheelinfo import WheelInfo
+from .compatibility_layer import LockedPackage
+
+
+@cache
+def runtime_data(resource: str) -> dict[str, list[str]]:
+    """Map each wheel digest to its filename and dependency headers."""
+    data = get_data(__name__.rpartition(".")[0], resource)
+    if data is None:
+        raise FileNotFoundError(resource)
+
+    builds = json.loads(data)["wheels"]
+    return {digest: record for record, digests in builds for digest in digests}
+
+
+def _wheel_data(resource: str, filename: str, digest: str) -> list[str] | None:
+    # A different build of the same release can have different dependencies.
+    record = runtime_data(resource).get(digest)
+    if record is not None and record[0] == filename:
+        return record[1:]
+
+    return None
+
+
+def _custom_metadata(package: dict[str, Any], filename: str) -> bytes | None:
+    """Only trust the lock's metadata for the exact build it describes."""
+    tools = package.get("tool")
+    record = tools.get("micropip") if isinstance(tools, dict) else None
+    if not isinstance(record, dict):
+        return None
+
+    metadata = record.get("metadata")
+    if (
+        isinstance(metadata, str)
+        and package.get("sha256")
+        and record.get("sha256") == package["sha256"]
+        and record.get("file_name") == filename
+    ):
+        return metadata.encode()
+
+    return None
+
+
+def locked_package(name: str, package: dict[str, Any]) -> LockedPackage:
+    requires = list(package.get("depends", []))
+
+    filename = package.get("file_name", "")
+    if "/" in filename:
+        # freeze() expands relative filenames into absolute URLs.
+        filename = unquote(urlparse(filename).path.rsplit("/", 1)[-1])
+
+    metadata = _custom_metadata(package, filename)
+    if metadata is not None:
+        requires.extend(WheelHeaders(metadata).requires_dist)
+    else:
+        # A runtime recipe can omit requirements from its wheel.
+        missing = _wheel_data(
+            "pyodide-dependencies.json", filename, package.get("sha256", "")
+        )
+        if missing is not None:
+            requires.extend(missing)
+
+    return LockedPackage(name=name, version=str(package["version"]), requires=requires)
+
+
+def locked_wheel(package: dict[str, Any], base_url: str | None) -> WheelInfo | None:
+    """Describe the wheel as served by this runtime, including any local metadata."""
+    base = base_url or ""
+    filename = package["file_name"]
+
+    if (base or filename).startswith("/") and not urlparse(filename).scheme:
+        # Quote the whole Node path so '#' and '?' stay in the directory name.
+        # Path.as_uri() would load urllib.request on Python 3.14.
+        path = Path(base) / filename
+        url = urlunsplit(("file", "", quote(str(path)), "", ""))
+    else:
+        url = urljoin(base, filename)
+
+    try:
+        wheel = WheelInfo.from_url(url)
+    except InvalidWheelFilename:
+        # A runtime resource may use a URL without a wheel filename.
+        return None
+
+    wheel.sha256 = package["sha256"]
+
+    metadata = _custom_metadata(package, wheel.filename)
+    if metadata is not None:
+        wheel.set_pep658_metadata(metadata)
+    else:
+        headers = _wheel_data(
+            "pyodide-metadata.json", wheel.filename, package["sha256"]
+        )
+        if headers is not None:
+            wheel.set_pep658_metadata("\n".join(headers).encode())
+
+    return wheel
 
 
 def freeze_lockfile(

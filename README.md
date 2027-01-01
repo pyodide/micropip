@@ -32,22 +32,23 @@ python -m pip install -e '.[test]'
 The editable build copies the resolver into the same private package used by
 wheels. Repeat the install after changing the nab submodule revision.
 
-### Updating the tested Pyodide versions
+### Updating Pyodide wheel metadata
 
-A Pyodide lock can omit dependencies that its own wheels declare.
-For example, pandas needs `tzdata` to use named time zones on Python 3.14.
-Micropip records missing requirements that the runtime can satisfy.
-For pure Python wheels with no listed dependencies, it also keeps the
-dependency headers to avoid a second download. Both records are specific
-to the wheel's filename and checksum.
-
-To refresh both files, pass the unpacked distributions from the
-[compatibility table](COMPATIBILITY.md) to the update script. Each directory
-should contain `pyodide-lock.json` and the wheels.
+Pass all the unpacked Pyodide distributions to the update script together.
+The example includes the [versions tested in CI](COMPATIBILITY.md) and
+314.0.6 for the JupyterLite demo. Each directory must contain
+`pyodide-lock.json` and its wheels. Use `--check` to verify one build
+without changing files.
 
 ```sh
-python -m tools.pyodide_metadata path/to/pyodide-0.29.5 path/to/pyodide-314.0.8
+python -m tools.pyodide_metadata path/to/pyodide-0.29.5 path/to/pyodide-314.0.6 path/to/pyodide-314.0.8
+python -m tools.pyodide_metadata --check path/to/pyodide-314.0.8
 ```
+
+The script verifies wheel checksums and records missing requirements
+and metadata for extras and version checks. Pyodide recipes can replace
+dependencies. Test new entries in `EXTERNAL_DEPENDENCIES` in Pyodide
+before adding them.
 
 ## License
 
