@@ -165,6 +165,30 @@ def test_url_after_freeze_pyodide(selenium_standalone_micropip):
     _run(selenium, prefix)
 
 
+def test_freeze_runtime_dependencies(selenium_standalone_micropip, fake_index):
+    fake_index.add_pkg_version("mypy-extensions", "1.1")
+    fake_index.add_pkg_version("pathspec", "1")
+
+    @run_in_pyodide
+    async def run(selenium, index):
+        import json
+
+        import micropip
+
+        await micropip.install(
+            ["httpx", "anyio", "mypy"], index_urls=["PYODIDE", index]
+        )
+        packages = json.loads(micropip.freeze())["packages"]
+
+        # On a cache hit loadPackage follows only the names in depends.
+        assert "idna" in packages["httpx"]["depends"]
+        assert "anyio" not in packages["httpx"]["depends"]
+        assert "mypy-extensions" in packages["mypy"]["depends"]
+        assert "typing-extensions" in packages["mypy"]["depends"]
+
+    run(selenium_standalone_micropip, fake_index.url)
+
+
 # ---------------------------------------------------------------------------
 # Validate micropip.freeze() output against the pyodide-lock spec.
 #
@@ -337,6 +361,25 @@ def test_freeze_pyodide_lock_spec_extras(selenium_standalone_micropip, fake_inde
     _assert_micropip_package(lockfile, dep1, depends=[], imports=[])
     _assert_micropip_package(lockfile, dep2, depends=[], imports=[])
     assert "dep3" not in lockfile.packages
+
+
+def test_freeze_manual_cycle_with_extra(selenium_standalone_micropip, fake_index):
+    fake_index.add_pkg_version("app", requirements=["plugin[images]"])
+    fake_index.add_pkg_version(
+        "plugin", requirements=["app"], extras={"images": ["renderer"]}
+    )
+    fake_index.add_pkg_version("renderer")
+
+    result = _install_and_freeze(
+        selenium_standalone_micropip,
+        ["plugin", "renderer", "app"],
+        fake_index.url,
+        deps=False,
+    )
+    packages = _parse_lockfile(result["frozen"]).packages
+
+    assert packages["app"].depends == ["plugin"]
+    assert packages["plugin"].depends == ["app", "renderer"]
 
 
 def test_freeze_pyodide_lock_spec_missing_dependency(

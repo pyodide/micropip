@@ -118,7 +118,9 @@ class PyodideLockFile(LockFile):
         return loaded
 
     def freeze(self) -> str:
-        return freeze_lockfile(self.packages, self.info, self.base_url)
+        return freeze_lockfile(
+            self.packages, self.info, self.base_url, loadedPackages.to_py()
+        )
 
 
 class PyodideCompatibilityLayer(CompatibilityLayer):

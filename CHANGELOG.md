@@ -19,8 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install missing dependencies of already installed packages, including extras.
 - Include dependencies omitted from supported Pyodide locks, such as
-  `idna` for AnyIO and `tzdata` for pandas. Preserve Pyodide’s replacements
-  when requesting extras or changing a dependency’s version.
+  `idna` for AnyIO and `tzdata` for pandas. Record these dependencies in
+  `freeze()` when both packages are loaded.
+- Preserve Pyodide’s replacements when requesting extras or changing a
+  dependency’s version.
+- Fix a `RecursionError` in `freeze()` for wheels installed with `deps=False`
+  that depend on each other.
 - Prevent Pyodide from overwriting a pinned wheel when its lock uses
   different capitalization or separators in the project name.
 

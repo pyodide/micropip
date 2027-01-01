@@ -471,16 +471,17 @@ class Client:
         return packages
 
     def freeze(self) -> str:
-        """Produce a json string which can be used as the contents of the
-        ``pyodide-lock.json`` lock file.
+        """Return a JSON lock file for the current environment.
 
-        If you later load Pyodide with this lock file, you can use
-        :js:func:`pyodide.loadPackage` to load packages that were loaded with :py:mod:`micropip`
-        this time. Loading packages with :js:func:`~pyodide.loadPackage` is much faster
-        and you will always get consistent versions of all your dependencies.
+        Save the result as ``pyodide-lock.json`` and pass its URL to
+        :js:func:`~globalThis.loadPyodide` as ``lockFileURL``. Then
+        :js:func:`pyodide.loadPackage` can load the selected wheels directly
+        without resolving their dependencies again.
 
-        You can use your custom lock file by passing an appropriate url to the
-        ``lockFileURL`` of :js:func:`~globalThis.loadPyodide`.
+        The lock preserves circular dependencies. On Pyodide 0.29.5 and
+        314.0.8, ``loadPackage`` can wait indefinitely for packages that
+        depend on each other. If that happens, start a fresh runtime and
+        pass the original requirements to :py:meth:`install`.
 
         The output format is that of the compatibility layer's
         :py:class:`~micropip.compat.LockFile`. Raises ``RuntimeError`` if the
