@@ -1,4 +1,5 @@
 from importlib.metadata import distribution
+from pathlib import Path
 
 import pytest
 from conftest import INVALID_CONSTRAINT_MESSAGES
@@ -35,8 +36,9 @@ def test_get_files_in_distribution():
         assert file.is_file() or ".dist-info" in str(file)
 
     dist_files = dist.files
+    assert dist_files is not None
     for file in dist_files:
-        assert file.locate().resolve() in files, f"{file.locate()} not found"
+        assert Path(file.locate()).resolve() in files, f"{file.locate()} not found"
 
     dist_info = _utils.get_dist_info(dist)
     for file in dist_info.iterdir():
@@ -165,14 +167,15 @@ def test_best_compatible_tag(package, version, incompatible_tags, compatible_tag
         wheel_name = f"{package}-{version}-{tag}-none-any.whl"
         assert best_compatible_tag_index(parse_tags(wheel_name)) is None
 
-    tags = []
+    indices = []
     for tag in compatible_tags:
         wheel_name = f"{package}-{version}-{tag}-none-any.whl"
-        tags.append(parse_tags(wheel_name))
+        index = best_compatible_tag_index(parse_tags(wheel_name))
+        assert index is not None
+        indices.append(index)
 
-    sorted_tags = sorted(tags, key=best_compatible_tag_index)
-    sorted_tags.reverse()
-    assert sorted_tags == tags
+    # A more compatible tag has a lower index
+    assert indices == sorted(indices, reverse=True)
 
 
 def test_validate_constraints_valid(valid_constraint):

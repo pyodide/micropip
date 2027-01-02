@@ -1,5 +1,6 @@
 import pytest
 
+from micropip._vendored.packaging.src.packaging.version import Version
 from micropip.resolver import Resolver
 from micropip.wheelinfo import WheelInfo
 
@@ -39,7 +40,7 @@ def test_from_package_index():
     core_metadata = True
 
     wheel = WheelInfo.from_package_index(
-        name, filename, url, version, sha256, size, core_metadata
+        name, filename, url, Version(version), sha256, size, core_metadata
     )
 
     assert wheel.name == name
@@ -69,11 +70,11 @@ async def test_requires(wheel_catalog, host_compat_layer):
     wheel = WheelInfo.from_url(pytest_wheel.url)
     await Resolver(host_compat_layer).download_wheel(wheel)
 
-    requirements_default = [str(r.name) for r in wheel.requires(set())]
+    requirements_default = [r.name for r in wheel.requires(set())]
     assert "pluggy" in requirements_default
     assert "hypothesis" not in requirements_default
 
-    requirements_extra_testing = [str(r.name) for r in wheel.requires({"testing"})]
+    requirements_extra_testing = [r.name for r in wheel.requires({"testing"})]
     assert "pluggy" in requirements_extra_testing
     assert "hypothesis" in requirements_extra_testing
 

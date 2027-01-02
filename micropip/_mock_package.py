@@ -63,6 +63,7 @@ class _MockModuleFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             from types import ModuleType
 
             module = ModuleType(spec.name)
+            # pyrefly: ignore[bad-assignment]
             module.__path__ = "/micropip_mocks/" + module.__name__.replace(".", "/")
             return module
 

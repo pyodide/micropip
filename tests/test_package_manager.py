@@ -63,6 +63,7 @@ async def test_resolver_factory_with_settings(host_compat_layer):
     import functools
 
     from micropip import Client
+    from micropip.package_manager import ResolverFactory
     from micropip.resolution import Resolution
     from micropip.resolver import Resolver
 
@@ -85,7 +86,9 @@ async def test_resolver_factory_with_settings(host_compat_layer):
 
     # A subclass of Client can still set the factory as a class attribute
     class MyClient(Client):
-        resolver = staticmethod(functools.partial(PinningResolver, pin="other"))
+        resolver: ResolverFactory = staticmethod(
+            functools.partial(PinningResolver, pin="other")
+        )
 
     await MyClient(compat=host_compat_layer).resolve("dummy")
     assert calls[-1][2] == "other"
@@ -254,6 +257,7 @@ def test_pyodide_lockfile_iter(selenium_standalone_micropip):
         from micropip._compat import get_default_compatibility_layer
 
         lockfile = get_default_compatibility_layer().lockfile
+        assert lockfile is not None
         packages = {p.name: p for p in lockfile}
 
         raw = lockfile_packages.to_py()
@@ -281,4 +285,4 @@ def test_lockfile_must_be_iterable():
             return ""
 
     with pytest.raises(TypeError, match="__iter__"):
-        NotIterable()
+        NotIterable()  # pyrefly: ignore[bad-instantiation]

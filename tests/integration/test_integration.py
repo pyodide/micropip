@@ -167,6 +167,7 @@ def test_installer(selenium_standalone_micropip, pytestconfig):
     @run_in_pyodide
     async def _run(selenium):
         import micropip
+        from micropip._utils import get_dist_info
 
         await micropip.install("snowballstemmer")
 
@@ -175,7 +176,7 @@ def test_installer(selenium_standalone_micropip, pytestconfig):
         dummy_wheel = distribution("snowballstemmer")
         assert dummy_wheel.name == "snowballstemmer"
 
-        dist_dir = dummy_wheel._path
+        dist_dir = get_dist_info(dummy_wheel)
 
         assert (dist_dir / "INSTALLER").read_text() == "micropip"
         assert (dist_dir / "PYODIDE_SOURCE").exists()

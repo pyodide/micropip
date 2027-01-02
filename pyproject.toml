@@ -92,6 +92,7 @@ project-includes = ["micropip", "tests", "docs"]
 project-excludes = ["micropip/_vendored", "tests/test_data"]
 
 preset = "legacy"
+check-unannotated-defs = true
 ignore-missing-imports = ["*"]
 
 [tool.pyrefly.errors]
