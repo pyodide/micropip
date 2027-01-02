@@ -43,3 +43,4 @@ repos:
 
 ci:
   autoupdate_schedule: "quarterly"
+  submodules: true

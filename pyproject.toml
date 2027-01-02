@@ -92,11 +92,14 @@ project-includes = ["micropip", "tests", "docs"]
 project-excludes = ["micropip/_vendored", "tests/test_data"]
 
 preset = "legacy"
+check-unannotated-defs = true
 ignore-missing-imports = ["*"]
 
 [tool.pyrefly.errors]
 unreachable = "error"
 unreachable-match-case = "error"
+unused-ignore = "error"
+unused-type-ignore = "error"
 
 [tool.pytest.ini_options]
 addopts = "--ignore=micropip/_vendored --ignore=micropip/_compat --doctest-modules"

@@ -96,11 +96,11 @@ def test_memory_mock():
         "1.0.0",
         modules={
             "micropip_bob_mod": "print('hi from bob')",
-            "micropip_bob_mod.fn": mod_init,
+            "micropip_bob_mod.fn": mod_init,  # pyrefly: ignore[bad-assignment]
         },
         persistent=False,
     )
-    import importlib
+    import importlib.metadata
 
     import micropip_bob_mod
 
@@ -141,11 +141,11 @@ def test_memory_mock_pyodide(selenium_standalone_micropip):
         "1.0.0",
         modules={
             "micropip_bob_mod": "print('hi from bob')",
-            "micropip_bob_mod.fn": mod_init,
+            "micropip_bob_mod.fn": mod_init,  # pyrefly: ignore[bad-assignment]
         },
         persistent=False,
     )
-    import importlib
+    import importlib.metadata
 
     import micropip_bob_mod
 

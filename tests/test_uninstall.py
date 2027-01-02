@@ -59,28 +59,32 @@ def test_files(selenium_standalone_micropip, wheel_catalog):
     @run_in_pyodide()
     async def run(selenium, pkg_name, wheel_url):
         import importlib.metadata
+        from pathlib import Path
 
         import micropip
+        from micropip._utils import get_dist_info
 
         await micropip.install(wheel_url)
         assert pkg_name in micropip.list()
 
         dist = importlib.metadata.distribution(pkg_name)
+        dist_info = get_dist_info(dist)
         files = dist.files
+        assert files is not None
 
         for file in files:
-            assert file.locate().is_file(), f"{file.locate()} is not a file"
+            path = Path(file.locate())
+            assert path.is_file(), f"{path} is not a file"
 
-        assert dist._path.is_dir(), f"{dist._path} is not a directory"
+        assert dist_info.is_dir(), f"{dist_info} is not a directory"
 
         micropip.uninstall(pkg_name)
 
         for file in files:
-            assert (
-                not file.locate().is_file()
-            ), f"{file.locate()} still exists after removal"
+            path = Path(file.locate())
+            assert not path.is_file(), f"{path} still exists after removal"
 
-        assert not dist._path.is_dir(), f"{dist._path} still exists after removal"
+        assert not dist_info.is_dir(), f"{dist_info} still exists after removal"
 
     test_wheel = wheel_catalog.get(TEST_PACKAGE_NAME)
 
@@ -168,6 +172,7 @@ def test_warning_remaining_file(selenium_standalone_micropip, wheel_catalog):
     async def run(selenium, pkg_name, wheel_url):
         from importlib.metadata import distribution
         import micropip
+        from micropip._utils import get_root
         import contextlib
         import io
 
@@ -175,7 +180,7 @@ def test_warning_remaining_file(selenium_standalone_micropip, wheel_catalog):
             await micropip.install(wheel_url)
             assert pkg_name in micropip.list()
 
-            pkg_dir = distribution(pkg_name)._path.parent / "deep"
+            pkg_dir = get_root(distribution(pkg_name)) / "deep"
             (pkg_dir / "extra-file.txt").touch()
 
             micropip.uninstall(pkg_name)
